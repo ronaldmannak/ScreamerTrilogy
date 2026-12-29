@@ -22,3 +22,7 @@ PUBLIC_ART = {
     'woodland.png': '917995de3340d1ed337ae428f88a2ee740d8fbbc2329c1b0770d55a300e80c9d',
     'woodlands.png': 'f793001ee2f27fc31d9c7ff03af3f5b310e86bf19cc080efc88cb699abf63551',
 }
+
+# Neutral materials only. The first two games supply their own skies and liveries.
+ROAD_ART = {name: PUBLIC_ART[name] for name in (
+    'gravel.png', 'verge.png', 'interior.png', 'woodlands.png', 'hinterland.png', 'badlands.png')}

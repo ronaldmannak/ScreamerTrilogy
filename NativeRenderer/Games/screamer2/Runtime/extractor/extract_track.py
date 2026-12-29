@@ -467,6 +467,7 @@ class TrackExtractor:
         write_array(output / 'indices.bin', self.indices)
         scene = {
             'schema': 'screamer-scene/v1', 'title': self.profile['title'] + ': captured original track',
+            'track_id': self.memory.rd32(self.memory.link(0x151684)),
             'prototype': 'High-LOD world geometry and authored animation tables.',
             'animation_clock': self.clock & 0xffff,
             'provenance': provenance,

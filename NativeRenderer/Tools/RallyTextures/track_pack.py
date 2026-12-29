@@ -11,18 +11,18 @@ import tempfile
 
 ART = Path(__file__).resolve().parents[2] / 'RallyArtwork'
 sys.path.insert(0, str(ART))
-from rally_art import PUBLIC_ART
+from rally_art import PUBLIC_ART, ROAD_ART
 
 
-def stage_public_art(output):
+def stage_public_art(output, *, road=False):
     output.mkdir()
-    for name, digest in PUBLIC_ART.items():
+    for name, digest in (ROAD_ART if road else PUBLIC_ART).items():
         source = ART / 'Art' / name
         data = source.read_bytes()
         if source.is_symlink() or hashlib.sha256(data).hexdigest() != digest:
             raise ValueError('Unreviewed artwork ' + name)
         (output / name).write_bytes(data)
-    (output / 'manifest.json').write_text(json.dumps({'format': 'rally-terrain-v1'}))
+    (output / 'manifest.json').write_text(json.dumps({'format': 'road-hd-v1' if road else 'rally-terrain-v1'}))
 
 
 def compile_tracks(kit, output):

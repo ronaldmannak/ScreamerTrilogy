@@ -332,6 +332,43 @@ float3 chinaTile(texture2d<float> sheet,float2 origin,float2 uv,float lod=0.f){
     return sheet.sample(atlas,origin*.5f+.014f+.472f*uv,level(lod)).rgb;
 }
 float luminanceChina(float3 c){return dot(c,float3(.26f,.63f,.11f));}
+
+// Periodic detail keeps the day and night horizons continuous across yaw.
+// S1 repeats its sky after 512 source pixels with a one-row displacement.
+float roadNoise(float2 p){
+    float3 q=fract(float3(p.xyx)*float3(.1031f,.1030f,.0973f));
+    q+=dot(q,q.yzx+33.33f);
+    return fract((q.x+q.y)*q.z)-.5f;
+}
+float skyNoise(float2 p,float period){
+    float2 i=floor(p),f=fract(p);
+    f=f*f*(3.f-2.f*f);
+    float x=fmod(i.x,period),next=fmod(i.x+1.f,period);
+    return mix(mix(roadNoise(float2(x,i.y)),roadNoise(float2(next,i.y)),f.x),
+               mix(roadNoise(float2(x,i.y+1.f)),roadNoise(float2(next,i.y+1.f)),f.x),f.y);
+}
+kernel void roadSkyMaterial(texture2d<float> base [[texture(0)]],
+                            texture2d<float,access::write> output [[texture(1)]],
+                            uint2 gid [[thread_position_in_grid]]){
+    constexpr sampler wrap(coord::normalized,filter::linear,s_address::repeat,t_address::clamp_to_edge);
+    float2 size=float2(output.get_width(),output.get_height());
+    if(any(float2(gid)>=size))return;
+    float2 uv=(float2(gid)+.5f)/size;
+    float2 d=4.f/size;
+    float3 color=base.sample(wrap,uv,level(0.f)).rgb;
+    float3 mean=.25f*(base.sample(wrap,uv+float2(d.x,0),level(0.f)).rgb+
+                       base.sample(wrap,uv-float2(d.x,0),level(0.f)).rgb+
+                       base.sample(wrap,uv+float2(0,d.y),level(0.f)).rgb+
+                       base.sample(wrap,uv-float2(0,d.y),level(0.f)).rgb);
+    float2 p=uv;
+    if(base.get_width()==1536){p.x*=3.f;p.y+=p.x/256.f;}
+    float clouds=skyNoise(p*float2(48,89),48.f)+.55f*skyNoise(p*float2(126,199),126.f)
+                +.25f*skyNoise(p*float2(320,479),320.f);
+    float relief=smoothstep(.04f,.55f,luminanceChina(mean))*(1.f-smoothstep(.05f,.24f,length(color-mean)));
+    float3 hd=color+clamp((color-mean)*.52f,-.055f,.055f)+.036f*clouds*relief;
+    output.write(float4(saturate(hd),1.f),gid);
+}
+
 kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
                 texture2d<float, access::write> output [[texture(1)]],
                 texture2d<float> building [[texture(2)]],texture2d<float> ground [[texture(3)]],
@@ -352,6 +389,28 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
     float2 border=min(1.f-uv,uv)*size;
     float weight=smoothstep(.5f,10.f,min(border.x,border.y));
     float3 hd=sharp;
+    if(role==26 || role==27){
+        // Reconstruct decals, panel lines and lamp variants from this
+        // frame only. Metallic flake stays fixed in the panel's UV space.
+        float2 d=1.f/float2(base.get_width(),base.get_height());
+        float4 l=base.sample(atlas,uv-float2(d.x,0),level(0.f));
+        float4 r=base.sample(atlas,uv+float2(d.x,0),level(0.f));
+        float4 t=base.sample(atlas,uv-float2(0,d.y),level(0.f));
+        float4 b=base.sample(atlas,uv+float2(0,d.y),level(0.f));
+        float4 along=length(l-r)<length(t-b)?.5f*(l+r):.5f*(t+b);
+        float3 panel=sharp+clamp((color-along.rgb)*.38f,-.045f,.045f);
+        float light=smoothstep(.07f,.46f,brightness)*(1.f-smoothstep(.73f,.95f,brightness));
+        float grain=roadNoise(float2(gid));
+        panel+=light*grain*(role==27?.036f:.024f);
+        float opacity=original.a;
+        if(role==27){
+            float4 sum=l+r+t+b;
+            panel=mix(sum.rgb/max(sum.a,1.f),panel,smoothstep(.18f,.96f,opacity));
+            opacity=smoothstep(.19f,.81f,opacity);
+        }
+        output.write(float4(mix(color,panel,weight),opacity),gid);
+        return;
+    }
     if(role==21 || role==22){
         // Reconstruct local detail from the original material at each UV.
         // Broad color and text survive. Add surface grain primarily in

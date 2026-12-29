@@ -107,6 +107,34 @@ class Guards(unittest.TestCase):
   table=bytearray(values[a['scene']]);struct.pack_into('<I',table,12,0x600000);values[a['scene']]=bytes(table)
   values[0x600000]=struct.pack('<2I',10,0)+bytes(28)
   return feed,values
+ def test_coherent_two_player_views_and_invalidations(self):
+  feed,values=self.cached_fixture()
+  other=0x520000
+  feed.second_slot=feed.layout.link(0x1396cc+4,4)
+  feed.second_owner=other
+  feed.mirror=Mock()
+  feed.mirror.ranges.return_value=[]
+  feed.mirror._hidden.side_effect=lambda data,ptr:['scene:1'] if ptr==2 else ['scene:0']
+  for addr,size in feed.ranges():values.setdefault(addr,bytes(size))
+  values[feed.address['flags']]=struct.pack('<I',0x41)
+  values[feed.second_slot]=struct.pack('<I',other)
+  values[feed.owner+0x1c]=values[other+0x1c]=struct.pack('<I',200)
+  values[feed.owner+0xadc]=struct.pack('<I',1)
+  raw=bytearray(values[other+0xa64])
+  struct.pack_into('<I4xI',raw,0xadc-0xa64,2,6)
+  values[other+0xa64]=raw
+  result=feed.read()
+  self.assertEqual(result['camera']['projection']['height'],240)
+  self.assertEqual(result['second_camera']['projection']['cy'],156)
+  self.assertEqual(result['second_camera']['hidden_instance_ids'],['scene:1'])
+  values[other+0x1c]=struct.pack('<I',400)
+  self.assertIsNone(feed.read()['camera'])
+  values[other+0x1c]=struct.pack('<I',200)
+  values[feed.owner+0xadc]=struct.pack('<I',2)
+  self.assertIsNone(feed.read()['camera'])
+  values[feed.second_slot]=struct.pack('<I',feed.owner)
+  self.assertIsNone(feed.read()['camera'])
+  self.assertIsNone(feed.second_owner)
  def test_cockpit_uses_car_height_even_after_main_view_restored(self):
   feed,values=self.cached_fixture()
   for key,value in (("flags",1),("view_width",640),("view_height",400),("center_y",260),("current_camera",feed.camera_address)):
@@ -166,6 +194,23 @@ class Protocol(unittest.TestCase):
   self.pose['flags']=0x41
   with patch('live_bridge.now_ns',return_value=1_020_000_000):v=self.s.state(self.pose)
   self.assertNotIn('hud',v)
+  self.assertEqual(v['mode'],'framebuffer')
+ @patch('live_bridge.now_ns',return_value=1_020_000_000)
+ def test_split_requires_two_fresh_overlays_and_no_mirror(self,clock):
+  self.pose.update(flags=0x41,second_camera=dict(self.pose['camera']),mirror_enabled=True)
+  self.s.overlay_metadata=dict(self.s.frame,complete=True,coverage_profile='screamer2-3dfx-original',
+                               stride=2560,coverage_pixels=2)
+  pixels=bytearray(2560*480)
+  pixels[3]=255
+  self.s.overlay_raw=bytes(pixels)
+  self.assertEqual(self.s.state(self.pose)['mode'],'framebuffer')
+  pixels[-1]=255
+  self.s.overlay_raw=bytes(pixels)
+  result=self.s.state(self.pose)
+  self.assertEqual(result['mode'],'race')
+  self.assertEqual(result['hud']['rects'],[])
+  self.s.overlay_metadata['sequence']=2
+  self.assertEqual(self.s.state(self.pose)['mode'],'framebuffer')
  def test_camera_mode_is_forwarded_without_changing_projection(self):
   self.pose['camera_mode']=6
   with patch('live_bridge.now_ns',return_value=1_020_000_000):v=self.s.state(self.pose)

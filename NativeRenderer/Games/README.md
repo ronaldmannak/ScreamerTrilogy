@@ -2,7 +2,7 @@
 
 The **0.3.7 / build 12** Metal packages open a **Classic / Upgraded** selector over each game's original loading artwork. Classic runs the embedded stable Apple Silicon wrapper with the original renderer, 4:3 framing and original draw distance.
 
-Upgraded uses Metal at the window's display pixel resolution, including Retina scaling, with 16:9 framing and Full track draw distance. The wider view extends the horizontal field of view without stretching the geometry. Full track uses the exported scene range and may expose authored scenery gaps. Original textures retain their source resolution. The selector remembers the chosen experience; resolution, aspect and distance have no separate controls.
+Upgraded uses Metal at the window's display pixel resolution, including Retina scaling, with 16:9 framing and Full track draw distance. The wider view extends the horizontal field of view without stretching the geometry. Full track uses the exported scene range and may expose authored scenery gaps. The source textures remain at their original resolution unless you select one or both [HD options](../NativePreview/README-live.md#screamer-and-screamer-2-hd-materials). The selector remembers the chosen experience and HD choices.
 
 Unsupported or incomplete views automatically use the complete original framebuffer inside Upgraded. Classic selects the original renderer for the entire session. Cancel leaves the saved experience unchanged.
 

@@ -92,6 +92,24 @@ def check_dispatch(binary, output):
         plan = json.loads(subprocess.check_output(
             [launcher, '--dry-run', '--support-directory', profile], timeout=10))
         assert [s for s in plan['arguments'] if s.startswith('--hd-')] == ['--hd-' + flag], plan
+    road = resources / 'RoadHD'
+    road.mkdir()
+    for game in ('screamer', 'screamer2'):
+        (resources / 'SelectionConfig.json').write_text(json.dumps({
+            'game': game, 'title': 'Test', 'support_name': 'Selection Test'}))
+        for mode, cars, tracks, expected in [
+                ('classic', True, True, []), ('upgraded', 1, 'true', []),
+                ('upgraded', True, False, ['--hd-cars']),
+                ('upgraded', False, True, ['--hd-tracks']),
+                ('upgraded', True, True, ['--hd-cars', '--hd-tracks'])]:
+            (profile / 'LaunchOptions.json').write_text(json.dumps({
+                'mode': mode, 'hd_cars': cars, 'hd_tracks': tracks}))
+            for version in ('rally-terrain-v1', 'road-hd-v1'):
+                (road / 'manifest.json').write_text(json.dumps({'format': version}))
+                plan = json.loads(subprocess.check_output(
+                    [launcher, '--dry-run', '--support-directory', profile], timeout=10))
+                assert [s for s in plan['arguments'] if s.startswith('--hd-')] == (
+                    expected if version == 'road-hd-v1' else []), plan
     return results
 
 
@@ -130,9 +148,13 @@ def main():
             terrain = resources / 'RallyTracksHD'
             terrain.mkdir()
             (terrain / 'manifest.json').write_text(json.dumps({'format': 'rally-terrain-v1'}))
-            subprocess.run([binary, resources, resources / 'pack-choices.json',
-                            resources / 'pack.png', '--expect-pack'], check=True, timeout=15)
-            results[-1]['previews'].append('pack.png')
+        else:
+            road = resources / 'RoadHD'
+            road.mkdir()
+            (road / 'manifest.json').write_text(json.dumps({'format': 'road-hd-v1'}))
+        subprocess.run([binary, resources, resources / 'pack-choices.json',
+                        resources / 'pack.png', '--expect-pack'], check=True, timeout=15)
+        results[-1]['previews'].append('pack.png')
     report = {'passed': True, 'games': results, 'dispatch': dispatch,
               'checks': ['Exactly two modes with no extra controls in standard builds',
                          'Car and track textures require separate compatible packs and explicit opt-ins',

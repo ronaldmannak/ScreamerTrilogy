@@ -27,6 +27,8 @@ enum class ChinaRole : uint32_t {
     Shadow=23,
     Rubber=24,
     Beam=25,
+    Paint=26,
+    Rim=27,
 };
 
 static ChinaRole chinaRole(NSString *digest) {

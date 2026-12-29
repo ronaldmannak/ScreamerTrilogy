@@ -54,6 +54,7 @@ enum class BlendMode { Opaque, Alpha, Modulate2x, SourceColor, Additive, Multipl
 struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool blend=false; NSInteger instance=-1; float3 center={0,0,0};bool s1Reflection=false;std::vector<NSInteger> reflectionTextures={};bool doubleSided=false;BlendMode blendMode=BlendMode::Opaque;
     int partSlot=-1;
     int treadFace=-1;
+    int independentFace=-1;
     float treadWidth=0;
     float decalBias=0;
     float layerBias=0;
@@ -238,7 +239,7 @@ struct LiveFrame {
     bool hasSky=false,cullBackFaces=false,diagnosticCapture=false;std::set<std::string> hiddenInstanceIds;
     std::set<std::string> rearHidden;
     int cameraMode=-1, screamerHudMode=-1;
-    bool screamer2=false,rally=false;
+    bool screamer2=false,rally=false,screamer1=false;
     // The second camera slot is either a mirror or player two, never both.
     bool split=false;
     int secondMode=-1;
@@ -422,8 +423,8 @@ static bool rallyTerrain(const Batch &b,const Vertex *v,const uint32_t *idx) {
     return horizontal>=8000000 && horizontal>=.5*total;
 }
 
-static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool square=true) {
-    NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"RallyTracksHD"];
+static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool square=true,bool road=false) {
+    NSString *root=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:road?@"RoadHD":@"RallyTracksHD"];
     NSString *path=[root stringByAppendingPathComponent:name];
     auto attributes=[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if(!attributes.fileSize || attributes.fileSize>16*1024*1024)return nil;
@@ -435,6 +436,7 @@ static id<MTLTexture> rallyTile(NSString *name,MTKTextureLoader *loader,bool squ
 }
 
 #include "RallyScenery.inc"
+#include "RoadMaterials.inc"
 
 // The optional private pack stores straight RGBA by original texture digest.
 // Texture order varies with the track, weather, player and animation state.
@@ -500,16 +502,63 @@ static float2 treadPhase(float4x4 tire,float4x4 face) {
     return simd_length_squared(phase)>.0001f?simd_normalize(phase):float2{1,0};
 }
 
+static NSString *outerWheel(NSString *name){
+    return @{@"fli":@"flx",@"fri":@"frx",@"rli":@"blx",@"rri":@"brx"}[name];
+}
+
 static int pairedWheelFace(NSArray *names,int slot,const Pose &bind) {
     if(![names isKindOfClass:NSArray.class] || slot<0 || slot>=(int)names.count)return -1;
     id name=names[slot];
     if(![name isKindOfClass:NSString.class])return -1;
-    NSString *pair=@{@"fli":@"flx",@"fri":@"frx",@"rli":@"blx",@"rri":@"brx"}[name];
+    NSString *pair=outerWheel(name);
     if(!pair)return -1;
     NSUInteger face=[names indexOfObject:pair];
     if(face>64)return -1;
     auto it=bind.parts.find((int)face);
     return it!=bind.parts.end() && it->second.wheel?(int)face:-1;
+}
+
+// The first game gives each wheel its own actor ID. Group by the live
+// root, never by model (two competitors can drive the same car).
+struct RoadAxles {
+    std::map<NSInteger,NSInteger> faces;
+    std::vector<std::array<NSInteger,4>> contacts;
+};
+static RoadAxles independentAxles(NSDictionary *scene) {
+    NSMutableDictionary *names=[NSMutableDictionary dictionary];
+    for(NSDictionary *part in scene[@"instances"]){
+        if(![part isKindOfClass:NSDictionary.class])continue;
+        NSArray *parts=part[@"part_names"];
+        if([part[@"id"] isKindOfClass:NSString.class] && [parts isKindOfClass:NSArray.class] &&
+           parts.count==1 && [parts.firstObject isKindOfClass:NSString.class])names[part[@"id"]]=parts.firstObject;
+    }
+    NSMutableDictionary *roots=[NSMutableDictionary dictionary];
+    NSInteger index=0;
+    for(NSDictionary *actor in scene[@"dynamic_instances"]){
+        NSString *root=actor[@"original_root"],*name=names[actor[@"id"]];
+        if([root isKindOfClass:NSString.class] && name){
+            NSMutableDictionary *slots=roots[root];
+            if(!slots)roots[root]=slots=[NSMutableDictionary dictionary];
+            slots[name]=@(index);
+        }
+        ++index;
+    }
+    RoadAxles result;
+    for(NSString *key in [roots.allKeys sortedArrayUsingSelector:@selector(compare:)]){
+        NSDictionary *slots=roots[key];
+        if(!slots[@"MV_mauto"])continue;
+        std::array<NSInteger,4> group{};
+        int n=0;
+        for(NSString *name in @[@"fli",@"fri",@"rli",@"rri"]){
+            NSNumber *inner=slots[name],*outer=slots[outerWheel(name)];
+            if(inner && outer){
+                result.faces.emplace(inner.integerValue,outer.integerValue);
+                group[n++]=outer.integerValue;
+            }
+        }
+        if(n==4)result.contacts.push_back(group);
+    }
+    return result;
 }
 
 static std::vector<float> sceneNormals(NSDictionary *scene,NSString *base,size_t count) {
@@ -758,6 +807,7 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         }
     }
     frame.rally=[j[@"profile"] isEqual:@"screamerrally-3dfx-v1"];
+    frame.screamer1=[j[@"profile"] isEqual:@"screamer1-original"];
     frame.screamer2=[j[@"profile"] isEqual:@"screamer2-3dfx-v1"];
     if([j[@"camera_mode"] isKindOfClass:NSNumber.class])frame.cameraMode=[j[@"camera_mode"] intValue];
     // S1 publishes its view as a HUD mode. The S2/Rally camera numbers
@@ -862,8 +912,8 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         frame.projection=main.projection;frame.hasCamera=true;
         if(j[@"animation_clock"])frame.pose.animationClock=integerField(j[@"animation_clock"],0,65535);
         NSDictionary *mirror=j[@"mirror_camera"];
-        bool splitFlag=frame.rally && [j[@"race_flags"] isKindOfClass:NSNumber.class] && ([j[@"race_flags"] intValue]&0x40);
-        if(frame.rally && (splitFlag || [j[@"is_split_screen"] isEqual:@YES])){
+        bool splitFlag=[j[@"race_flags"] isKindOfClass:NSNumber.class] && ([j[@"race_flags"] intValue]&0x40);
+        if((frame.rally || frame.screamer2) && (splitFlag || [j[@"is_split_screen"] isEqual:@YES])){
             frame.hasCamera=false;
             NSDictionary *second=j[@"second_camera"];
             auto grid=[](const Projection &p){
@@ -965,7 +1015,9 @@ struct State {
     id<MTLTexture> gravel,verge;
     id<MTLSamplerState> terrainSampler;
     NSUInteger hdTerrainBatches=0;
+    RoadAxles axles;
     RallyScenery scenery;
+    id<MTLComputePipelineState> roadSky;
     bool hdSkyActive=false;
     id<MTLTexture> whiteTexture,depthTexture,stripShade;
     bool positionStrip=false;
@@ -1073,7 +1125,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     MTKTextureLoader *loader=[[MTKTextureLoader alloc] initWithDevice:s.device];
     auto base=[loader newTextureWithContentsOfURL:[NSURL fileURLWithPath:path]
                                         options:@{MTKTextureLoaderOptionSRGB:@NO} error:nil];
-    return base;
+    return s.roadSky?roadPanorama(base,s.queue,s.roadSky):base;
 }
 
 @interface PreviewRenderer : NSObject<MTKViewDelegate> {
@@ -1181,20 +1233,22 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         [s.textures addObject:texture];
     };
     for(id texture in j[@"textures"])appendTexture(texture,base);
-    if(hdTracksRequested && [s.sceneName isEqual:@"Screamer Rally: captured original track"]){
-        s.gravel=rallyTile(@"gravel.png",loader);
-        s.verge=rallyTile(@"verge.png",loader);
+    bool road=roadScene(s.sceneName);
+    if(hdTracksRequested && (road || [s.sceneName isEqual:@"Screamer Rally: captured original track"])){
+        s.gravel=rallyTile(@"gravel.png",loader,true,road);
+        s.verge=rallyTile(@"verge.png",loader,true,road);
         if(s.gravel && s.verge)for(auto &batch:s.batches){
             if(!rallyTerrain(batch,vv,indices) || (NSUInteger)batch.texture>=s.textures.count)continue;
             auto map=s.textures[(NSUInteger)batch.texture];
-            if(map.width<32 || map.height<32)continue;
+            if(map.width<32 || map.height<32 || map.pixelFormat==MTLPixelFormatR8Uint)continue;
             batch.groundDetail=true;
             ++s.hdTerrainBatches;
         }
     }
     for(const Batch &b:s.batches)if(b.texture>=0 && b.texture>=(NSInteger)s.textures.count)throw std::runtime_error("Texture index out of bounds");
+    NSDictionary *cj=nil;
     if(cars){
-        s.carsPath=cars;NSDictionary *cj=jsonFile(cars);s.independentParts=[cj[@"statistics"][@"dynamic_part_instances"] unsignedIntegerValue]>0;NSString *carBase=cars.stringByDeletingLastPathComponent;
+        s.carsPath=cars;cj=jsonFile(cars);s.independentParts=[cj[@"statistics"][@"dynamic_part_instances"] unsignedIntegerValue]>0;NSString *carBase=cars.stringByDeletingLastPathComponent;
         s.carClock=readAnimationClock(cj);
         NSArray *instances=cj[@"dynamic_instances"];
         if(![instances isKindOfClass:NSArray.class]||instances.count<1||instances.count>256)throw std::runtime_error("Invalid car instance table");
@@ -1300,6 +1354,32 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     id<MTLLibrary> library=source ? [s.device newLibraryWithSource:source options:nil error:&error] : nil;
     if (!library) throw std::runtime_error([[NSString stringWithFormat:@"Metal shader compilation failed: %@",error.localizedDescription] UTF8String]);
     s.scenery=prepareRallyScenery(j,s.batches,s.textures,s.queue,library,loader);
+    if(road && (hdCarsRequested || hdTracksRequested)){
+        s.scenery=prepareRoadMaterials(j,cj,s.batches,s.textures,s.queue,library,loader,s.hdCarTextures);
+        if(s.independentParts && [cj[@"instances"] isKindOfClass:NSArray.class])s.axles=independentAxles(cj);
+        if(s.hdCarTextures)for(auto &batch:s.batches){
+            if(batch.instance<0 || batch.texture>=0 || batch.blend || batch.alphaTest ||
+               (NSUInteger)batch.instance>=[cj[@"dynamic_instances"] count])continue;
+            float width=std::abs(batch.center.x)*2.f;
+            if(width<20 || width>160)continue;
+            if(s.independentParts){
+                auto outer=s.axles.faces.find(batch.instance);
+                if(outer==s.axles.faces.end())continue;
+                batch.independentFace=(int)outer->second;
+            }else{
+                NSArray *names=cj[@"dynamic_instances"][batch.instance][@"part_names"];
+                int slot=pairedWheelFace(names,batch.partSlot,s.cars[batch.instance].captured);
+                if(slot<0)continue;
+                batch.treadFace=slot;
+            }
+            batch.treadWidth=width;
+            ++s.hdTreads;
+        }
+        if(hdTracksRequested){
+            auto kernel=[library newFunctionWithName:@"roadSkyMaterial"];
+            if(kernel)s.roadSky=[s.queue.device newComputePipelineStateWithFunction:kernel error:nil];
+        }
+    }
     MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];pd.label=@"Rally world";
     pd.vertexFunction=[library newFunctionWithName:@"worldVertex"];pd.fragmentFunction=[library newFunctionWithName:@"worldFragment"];
     pd.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
@@ -1356,6 +1436,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             return pass.fragmentFunction?[s.device newRenderPipelineStateWithDescriptor:pass error:nil]:nil;
         };
         s.interior=rallyTile(@"interior.png",loader,false);
+        if(!s.interior)s.interior=rallyTile(@"interior.png",loader,false,true);
         id<MTLFunction> capture=[library newFunctionWithName:@"rallyCaptureScenery"];
         if(capture)s.captureScenery=[s.device newComputePipelineStateWithFunction:capture error:nil];
         s.hdMenu=hd(@"rallyMenuFragment");
@@ -1593,7 +1674,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         s.vertexBuffer=source.vertexBuffer;s.indexBuffer=source.indexBuffer;s.normalBuffer=source.normalBuffer;s.reflectionTriangles=source.reflectionTriangles;s.textures=source.textures;s.batches=source.batches;s.cars=source.cars;
         s.paletteTables=source.paletteTables;s.palettePipeline=source.palettePipeline;
         s.scenery=source.scenery;
+        s.roadSky=source.roadSky;
         s.hdTerrainBatches=source.hdTerrainBatches;
+        s.axles=source.axles;
         s.terrainPipeline=source.terrainPipeline;s.terrainSampler=source.terrainSampler;
         s.gravel=source.gravel;s.verge=source.verge;
         s.hdTreads=source.hdTreads;s.hdCarTextures=source.hdCarTextures;s.hdPanes=source.hdPanes;s.glassPipeline=source.glassPipeline;
@@ -1633,7 +1716,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
 }
 - (void)updateOverlays:(const LiveFrame &)frame {
     State &s=*state;NSString *epoch=[NSString stringWithUTF8String:frame.epoch.c_str()];
-    if(frame.skyPath&&![frame.skyPath isEqual:s.loadedSkyPath]){
+    if(frame.skyEnabled && frame.skyPath && matchesLiveAssets(s,frame) && ![frame.skyPath isEqual:s.loadedSkyPath]){
         id<MTLTexture> texture=loadSky(s,frame.skyPath);
         if(texture){s.skyTexture=texture;s.loadedSkyPath=frame.skyPath;}
     }
@@ -1734,10 +1817,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     bool replaying=!samples.empty() && (s.livePath||s.followReplay);
     id<MTLCommandBuffer> cb=[s.queue commandBuffer];cb.label=@"Screamer frame";
     id<MTLRenderCommandEncoder> e=nil;
-    // Only opt in on Rally frames. The title check covers diagnostic
-    // replays, while the profile also covers menus before the first race.
-    bool isRally=s.livePath?latest.rally:[s.sceneName isEqual:@"Screamer Rally: captured original track"];
-    auto plan=rallyPresentation(hdTracksRequested,s.originalView,isRally,
+    // Live profiles also cover the menus before a track has loaded.
+    bool supported=s.livePath?(latest.rally || latest.screamer1 || latest.screamer2):
+        (roadScene(s.sceneName) || [s.sceneName isEqual:@"Screamer Rally: captured original track"]);
+    auto plan=rallyPresentation(hdTracksRequested,s.originalView,supported,
                                 !s.livePath || s.liveNative,s.liveSceneOnly,target.width,target.height);
     s.hdInterfaceActive=plan.interface && s.livePath && s.framebufferTexture &&
         (s.liveNative ? s.hdOverlay!=nil : s.hdMenu!=nil);
@@ -1904,6 +1987,16 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             }
             if(count==4)contacts.groups[groupCount++]=group;
         }
+        if(s.hdTerrainBatches)for(const auto &axle:s.axles.contacts){
+            if(groupCount>=6)break;
+            ContactGroup group{};
+            if(!std::all_of(axle.begin(),axle.end(),[&](NSInteger i){return carVisible[i];}))continue;
+            for(size_t j=0;j<4;++j){
+                group.wheels[j]=carMatrices[axle[j]].columns[3];
+                group.center+=.25f*group.wheels[j];
+            }
+            if(simd_distance(group.center.xyz,eye)<=18000.f)contacts.groups[groupCount++]=group;
+        }
         contacts.info.x=(float)groupCount;
         if(!rear)s.contactWheels=4*groupCount;
         bool capture=!mirror && s.reflectionMap && s.liveNative && s.hdAAActive && s.hdPanes &&
@@ -1962,7 +2055,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 // Keep the original camera, horizon, UV progression and fog sky-off rule.
                 bool night=s.nightActive || (s.originalNight&&s.displayedConditions.target==Conditions::Preset::Day);
                 id<MTLTexture> panorama=night?s.scenery.night:s.scenery.day;
-                if(!rear)s.hdSkyActive=panorama!=nil && horizon>0;
+                if(!rear)s.hdSkyActive=(panorama || (s.roadSky && s.skyTexture.height==1024)) && horizon>0;
                 // 1 selects the legacy texture, 2 a full painting, 3/4 the
                 // top/bottom strip. Glass and sky share this exact bank.
                 reflectionBank=!panorama?1.f:s.scenery.pairedSky?(night?4.f:3.f):
@@ -1996,8 +2089,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             float2 scroll=b.instance>=0?carScrolls[(size_t)b.instance]:(float2){0,0};uniforms.reflectionScroll=(float4){scroll.x,scroll.y,b.decalBias+b.layerBias,0};
             if(!rear&&b.s1Reflection)s.reflectionDraws++;
             uniforms.model=batchModel(b);
-            if(b.treadFace>=0){
-                auto phase=treadPhase(uniforms.model,partTransforms.at(b.instance).at(b.treadFace));
+            if(b.treadFace>=0 || (b.independentFace>=0 && carVisible[b.independentFace])){
+                auto phase=treadPhase(uniforms.model,b.independentFace>=0?carMatrices.at(b.independentFace):
+                                      partTransforms.at(b.instance).at(b.treadFace));
                 uniforms.reflectionScroll=(float4){phase.x,phase.y,uniforms.reflectionScroll.z,b.treadWidth};
             }
             // Source-authored zero/folded-normal exceptions retain their previous
@@ -2078,7 +2172,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         std::vector<const Batch *> transparent;
         if(!s.livePath||s.liveNative)for(const Batch &b:s.batches)if(b.blend&&!b.decalBias&&(b.instance<0||carVisible[(size_t)b.instance]))transparent.push_back(&b);
         auto depth=[&](const Batch *b){float4 local={b->center.x,b->center.y,b->center.z,1};float3 world=(batchModel(*b)*local).xyz;float3 delta=world-eye;return simd_length_squared(delta);};
-        std::sort(transparent.begin(),transparent.end(),[&](const Batch *a,const Batch *b){return depth(a)>depth(b);});
+        // Overlapping lights and shading masks at the same depth depend
+        // on the original batch order because blending is not commutative.
+        std::stable_sort(transparent.begin(),transparent.end(),[&](const Batch *a,const Batch *b){return depth(a)>depth(b);});
         for(const Batch *b:transparent)drawBatch(*b);
     };
     double divider=s.splitActive?(double)(target.height/2):0;
@@ -2157,7 +2253,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 if(s.hdInterfaceActive){
                     bool instruments=s.interior && !s.splitActive && latest.mode=="race" && latest.hudComplete;
                     bool trim=instruments && rect.width>=400 && rect.height>=48 &&
-                              (latest.cameraMode==2 || latest.cameraMode==5);
+                              ((latest.rally && (latest.cameraMode==2 || latest.cameraMode==5)) ||
+                               (latest.screamer2 && latest.cameraMode==6) ||
+                               (latest.screamer1 && latest.screamerHudMode==1));
                     float4 layout={rect.x,rect.y,instruments && (NSInteger)n==s.dialLayer?1.f:0.f,trim?1.f:0.f};
                     [e setFragmentBytes:&layout length:sizeof(layout) atIndex:0];
                 }
@@ -2615,7 +2713,9 @@ static NSDictionary *prepareBundledSession(NSString *resources) {
     task.qualityOfService=NSQualityOfServiceUserInitiated;
     task.arguments=@[[resources stringByAppendingPathComponent:@"Live/Session.py"],@"--resources",resources,@"--session-dir",session,
         @"--data-dir",[support stringByAppendingPathComponent:@"GameData"],@"--parent-pid",[NSString stringWithFormat:@"%d",getpid()]];
-    if(hdTracksRequested)task.arguments=[task.arguments arrayByAddingObject:@"--hd-split"];
+    NSString *game=jsonFile([resources stringByAppendingPathComponent:@"LiveConfig.json"])[@"game"];
+    if(hdTracksRequested && ([game isEqual:@"screamerrally"] || [game isEqual:@"screamer2"]))
+        task.arguments=[task.arguments arrayByAddingObject:@"--hd-split"];
     NSMutableDictionary *environment=[NSProcessInfo.processInfo.environment mutableCopy];
     [environment removeObjectForKey:@"PYTHONPATH"];[environment removeObjectForKey:@"__PYVENV_LAUNCHER__"];
     environment[@"PYTHONHOME"]=[resources stringByAppendingPathComponent:@"Python"];environment[@"PYTHONNOUSERSITE"]=@"1";

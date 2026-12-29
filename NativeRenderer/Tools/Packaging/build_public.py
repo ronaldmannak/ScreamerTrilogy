@@ -356,10 +356,10 @@ def main():
         contents = app / 'Contents'
         resources = contents / 'Resources'
         runtime_sources(resources, game)
-        if game == 'screamerrally':
-            sys.path.insert(0, str(ROOT / 'Tools/RallyTextures'))
-            from track_pack import stage_public_art
-            stage_public_art(resources / 'RallyTracksHD')
+        sys.path.insert(0, str(ROOT / 'Tools/RallyTextures'))
+        from track_pack import stage_public_art
+        road = game in ('screamer', 'screamer2')
+        stage_public_art(resources / ('RoadHD' if road else 'RallyTracksHD'), road=road)
         classic_bundle(resources, contents / 'MacOS', game, title, args.version, args.build_number, engine_resources)
         write_json(resources / 'LiveConfig.json', {'enabled': True, 'game': game, 'render_4k': False,
                    'physics_wait_ticks': 3 if game == 'screamerrally' else 2,

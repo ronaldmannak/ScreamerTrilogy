@@ -1,5 +1,17 @@
 # Live runtime client
 
+### Screamer and Screamer 2 HD materials
+
+Public builds of the first two games include a `RoadHD` directory with six hash-checked detail maps from the project's independent artwork. The launcher recognizes the `road-hd-v1` manifest only for these two games. Classic never forwards the HD switches. Rebuilding the app does not require reimporting a supported game.
+
+The renderer reconstructs the current bank at load time. It uses the original identities of the static surfaces, placed objects, animated frames, car parts and transparent cutouts. Materials generally expand to 4× or 8× per dimension, with a 2× fallback under memory pressure. The GPU budgets 192 MiB for scenery and effects and 64 MiB for vehicle textures, including mipmaps. Each bank commits only after its mip chain is ready. Sky textures are separate and expand to 4× per dimension. The original source remains available if a pass fails.
+
+Artist-authored sky placement, livery colors, moving reflections and light states come from the local game. Fine cloud variation, panel detail, metallic grain and tire grooves are procedural. The terrain shader projects detail onto large, mostly horizontal batches. Terrain identification is approximate. The first game's palette-indexed destination masks stay in the original shading path. Rally's private vehicle artwork and dedicated instrument dial are specific to Rally.
+
+Screamer 2 split-screen requires an atomic race sample, distinct camera owners and followed vehicles, two 200-row viewports, matched display and overlay timestamps, and original coverage in both halves. Each player has independent visibility. Unknown layouts use the combined original frame. Synthetic camera and viewport tests do not verify an entire two-player race.
+
+See [private HD comparisons](Tests/README.md#private-hd-comparison) for the local verification tool.
+
 ### Optional Rally car textures
 
 Private Rally builds can include a local texture pack before signing. Put a
