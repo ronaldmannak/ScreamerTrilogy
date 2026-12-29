@@ -425,6 +425,9 @@ class Session:
         self.scene_generation=None;self.capture_pending=False
         self.previous_attract=True
         self.frame=None;self.last_frame_poll=0;self.last_frame_seq=None
+        self.next_frame_slot=0
+        self.view_since_ns=0
+        self.refresh_view=False
         self.overlay_raw=self.overlay_metadata=None;self.overlay_supported=None
         self.hud_publisher=HudPublisher(args.state.parent/"hud")
         self.sky_assets={};self.sky_error=None;self.prepared_epoch=None
@@ -450,8 +453,8 @@ class Session:
         except FileNotFoundError:
             pass
 
-    def poll_frame(self,now):
-        if now-self.last_frame_poll<1/self.args.frame_hz:return
+    def poll_frame(self,now,*,force=False):
+        if not force and now-self.last_frame_poll<1/self.args.frame_hz:return
         self.last_frame_poll=now
         try:
             overlay=metadata=None
@@ -464,8 +467,11 @@ class Session:
                     else:raise
             if self.overlay_supported is False:data,value=self.api.frame()
             if value["sequence"]!=self.last_frame_seq:
-                path=self.frame_directory/f"frame-{value['sequence']%4}.bgra"
+                # The guest can skip swaps during loading or a camera cut.
+                # Keep the current mirror crop intact until publication.
+                path=self.frame_directory/f"frame-{self.next_frame_slot}.bgra"
                 atomic_bytes(path,data);value["path"]=str(path)
+                self.next_frame_slot=(self.next_frame_slot+1)%4
                 self.frame=value;self.last_frame_seq=value["sequence"]
                 self.overlay_raw,self.overlay_metadata=overlay,metadata
         except (NotReady,urllib.error.URLError,KeyError,ValueError,OSError):pass
@@ -481,6 +487,12 @@ class Session:
         return self.sky_assets[key]
 
     def refresh_after_wait(self):
+        # A view change can invalidate a pair fetched just before the wait.
+        # Try once immediately, then resume the ordinary polling cadence.
+        if self.refresh_view:
+            self.refresh_view=False
+            self.poll_frame(time.monotonic(),force=True)
+            return
         # Keep display I/O off the usual capture-to-publish path. A slow
         # synchronized read can spend 65 ms waiting for the game, by which
         # point the pair fetched before the read may already be too old.
@@ -503,7 +515,8 @@ class Session:
                           and self.overlay_metadata and self.overlay_metadata.get("complete") is True
                           and self.overlay_metadata.get("coverage_profile")==HUD_PROFILE)
         ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15
-                   and fresh_display(self.frame,self.overlay_metadata,now))
+                   and fresh_display(self.frame,self.overlay_metadata,now)
+                   and self.frame["capture_ns"]>=self.view_since_ns)
         assets=dict(self.assets) if ready else None
         if assets is not None:
             assets["world_scene"]=assets.get("world_scene",assets.get("scene"))
@@ -600,6 +613,13 @@ class Session:
         changed=(any(pose.get(key)!=old.get(key) for key in keys)
                  or bool(pose.get("camera"))!=bool(old.get("camera")))
         if changed:
+            # A complete overlay from the previous view can still be fresh
+            # for 150 ms. Compare layout fields only, never moving poses.
+            if old and pose.get("camera") and (
+                    any(old.get(k)!=pose.get(k) for k in ("camera_owner","camera_mode","second_owner","mirror_enabled"))
+                    or (old.get("second_camera") or {}).get("camera_mode")!=(pose.get("second_camera") or {}).get("camera_mode")):
+                self.view_since_ns=pose["sample_monotonic_ns"]
+                self.refresh_view=True
             self.last_pose=pose;self.pose_sequence+=1
         return changed
 

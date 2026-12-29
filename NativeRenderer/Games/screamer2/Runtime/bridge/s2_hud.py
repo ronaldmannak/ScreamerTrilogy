@@ -11,7 +11,9 @@ MIRROR=(161,34,320,84)
 PROFILE='screamer2-3dfx-original'
 
 class HudPublisher:
- def __init__(self,directory):self.directory=Path(directory);self.identity=None;self.latest=None
+ def __init__(self,directory):
+  self.directory=Path(directory);self.identity=None;self.latest=None
+  self.next_slot=0
  def publish(self,data,metadata,phase,mirror_enabled=False,camera_mode=None):
   width,height,stride=(int(metadata[k])for k in('width','height','stride'))
   if (width,height,stride)!=(WIDTH,HEIGHT,WIDTH*4)or len(data)!=stride*height:raise ValueError('Invalid original S2 HUD buffer')
@@ -26,7 +28,12 @@ class HudPublisher:
   if alpha.replace(b'\0',b'').replace(b'\xff',b''):raise ValueError('S2 write coverage is not binary')
   if metadata.get('coverage_pixels',alpha.count(255))!=alpha.count(255):raise ValueError('Inconsistent S2 coverage count')
   self.directory.mkdir(parents=True,exist_ok=True)
-  path=self.directory/f'hud-{sequence%4}.bgra';temp=path.with_name('.'+path.name+f'.{os.getpid()}.tmp');temp.write_bytes(data);os.replace(temp,path)
+  # Count successful writes. Guest sequence numbers can skip a multiple
+  # of four while the current state still points to the outgoing HUD.
+  path=self.directory/f'hud-{self.next_slot}.bgra'
+  temp=path.with_name('.'+path.name+f'.{os.getpid()}.tmp')
+  temp.write_bytes(data);os.replace(temp,path)
+  self.next_slot=(self.next_slot+1)%4
   layer=dict(path=str(path),format='bgra8',premultiplied=True,x=0,y=0,width=WIDTH,height=HEIGHT,stride=stride,anchor='center',sequence=sequence)
   rects=[]
   if mirror:

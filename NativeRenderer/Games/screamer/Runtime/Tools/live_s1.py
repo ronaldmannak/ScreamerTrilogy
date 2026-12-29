@@ -94,6 +94,7 @@ class Bridge:
         self.hud_wake=threading.Event()
         self.hud_lock=threading.Lock()
         self.pinned_hud_paths=()
+        self.pinned_frame_paths=()
         self.last_pair=None
         self.exact_hud=None;self.exact_hud_error=None;self.assets_since=0;self.sky_palette=None
         self.generation=0
@@ -180,6 +181,16 @@ class Bridge:
             if self.graphics.installed:self.graphics.control(False)
         except (OSError,ValueError,KeyError):pass
 
+    def capture_path(self,prefix,sequence,pinned,previous):
+        # The sole writer can release the lock for I/O. Until it installs
+        # this capture, the publisher can only select the previous one.
+        protected=set(pinned)
+        if previous:protected.add(previous['path'])
+        for offset in range(HUD_SLOTS):
+            path=self.a.state.parent/'frames'/f"{prefix}-{(sequence+offset)%HUD_SLOTS}.bgra"
+            if str(path) not in protected:return path
+        raise ValueError(f'No free {prefix} slot')
+
     def store_hud(self,assets,raw,meta):
         sequence=meta['sequence']
         with self.hud_lock:
@@ -187,15 +198,7 @@ class Bridge:
             if (assets is not self.assets or meta['capture_ns']<self.assets_since
                     or (previous and sequence<=previous['sequence'])):
                 return
-            # The sole writer can release the lock for I/O. Until it installs
-            # this capture, the publisher can only select the previous one.
-            protected=set(self.pinned_hud_paths)
-            if previous:protected.add(previous['path'])
-        for offset in range(HUD_SLOTS):
-            path=self.a.state.parent/'frames'/f"hud-{(sequence+offset)%HUD_SLOTS}.bgra"
-            if str(path) not in protected:break
-        else:
-            raise ValueError('No free HUD slot')
+            path=self.capture_path('hud',sequence,self.pinned_hud_paths,previous)
         atomic(path,raw)
         with self.hud_lock:
             if assets is self.assets:
@@ -217,8 +220,11 @@ class Bridge:
             try:
                 raw,meta=api.frame()
                 if self.frame is None or meta['sequence']!=self.frame['sequence']:
-                    path=self.a.state.parent/'frames'/f"frame-{meta['sequence']%4}.bgra";atomic(path,raw)
-                    self.frame=dict(meta,path=str(path));self.frame_error=None
+                    with self.hud_lock:
+                        path=self.capture_path('frame',meta['sequence'],self.pinned_frame_paths,self.frame)
+                    atomic(path,raw)
+                    with self.hud_lock:
+                        self.frame=dict(meta,path=str(path));self.frame_error=None
             except (OSError,ValueError,KeyError) as e:self.frame_error=str(e)
             self.hud_wake.wait(max(.002,1/HUD_POLL_HZ-(time.monotonic()-before)))
 
@@ -376,6 +382,12 @@ class Bridge:
             if exact and h['path'] not in self.pinned_hud_paths:
                 self.pinned_hud_paths=(h['path'],)+self.pinned_hud_paths[:1]
         if synchronize and self.defer_transition(pose,h,exact,ready,now):return None
+        # Pin only selected frames. While a camera change is deferred the
+        # previous fallback picture may remain on disk for several swaps.
+        with self.hud_lock:
+            frame=self.frame
+            if frame and frame['path'] not in self.pinned_frame_paths:
+                self.pinned_frame_paths=(frame['path'],)+self.pinned_frame_paths[:1]
         hud={'complete':False,'primary_hud_validated':False,'rects':[],'layers':[],
              'missing':['Waiting for exact original HUD byte-write coverage.']}
         if exact:
@@ -412,7 +424,7 @@ class Bridge:
             'status':pose.get('status','loading'),'mode':native_mode,'is_attract':pose.get('status')=='attract',
             'mode_detection':'Original intro caller27747; main-race caller1ff4f; menu caller2aa96. AI autoplay inside main race not separately identified.',
             'original_draw_distance':pose.get('original_draw_distance'),'camera':pose.get('camera'),'sky':pose.get('sky',{'kind':'s1','enabled':False,'ground_rgb':[0,0,0],'flat_rgb':[0,0,0],'center_y':260,'view_last_y':400}),'instances':pose.get('instances',[]),'assets':self.assets if ready else None,
-            'assets_ready':ready,'pose_age_ms':age*1000,'framebuffer':self.frame,'hud':hud,'original_hud_mode':view,'renderer_notice':notice,
+            'assets_ready':ready,'pose_age_ms':age*1000,'framebuffer':frame,'hud':hud,'original_hud_mode':view,'renderer_notice':notice,
             'track_id':pose.get('track_id'),'world_name':pose.get('world_name'),'real_clock':pose.get('elapsed'),'simulation_clock':pose.get('elapsed'),
             'animation_clock':pose.get('animation_clock',0),
             'consistency':'atomic-cpu-step-at-original-two-tick-frame-wait','pose_sequence':self.transitions,
