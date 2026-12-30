@@ -27,7 +27,7 @@ sys.dont_write_bytecode=True
 
 from asset_jobs import AssetJobs, live_parts
 from live_effects import LiveEffects, EffectsSceneChanged
-from live_mirror import LiveMirror
+from live_mirror import LiveMirror, FOLLOWED, HEIGHT, MODE, MIRROR_SIZE
 from live_display import DISPLAY_MAX_AGE_NS, fresh_display
 import original_draw_distance
 import s2_sky_state
@@ -149,7 +149,9 @@ def cockpit_center(view_height):
 
 
 class PoseFeed:
-    def __init__(self,api,layout):
+    def __init__(self,api,layout,allow_split=False):
+        self.second_slot=layout.link(VIEW_CAMERAS+4,4) if allow_split else None
+        self.second_owner=None
         self.api,self.layout=api,layout
         self.helper=layout.link(LINK["helper"],13)
         self.address={name:layout.link(value,4) for name,value in LINK.items()}
@@ -168,6 +170,7 @@ class PoseFeed:
         self.effects=None;self.car_layout={};self.cars=[];self.owner=None;self.camera_address=None;self.epoch_key=None
         self.mirror=None
         self.cache_generation+=1
+        self.second_owner=None
 
     def ranges(self):
         a=self.address
@@ -177,6 +180,8 @@ class PoseFeed:
                 (a["view_height"],4),(a["center_y"],4),(a["view_width"],4),(a["mirror_enabled"],4)]
         result += [(a[name],4)for name in s2_sky_state.LINKS]
         result.append((self.layout.link(ANIMATION_CLOCK, 4), 4))
+        if self.second_slot is not None:
+            result.append((self.second_slot,4))
         if self.camera_address is not None:
             result += [(self.camera_address,24),(a["scene"],(max(int(item["id"].split(":")[1]) for item in self.cars)+1)*28)]
             if self.owner is not None and self.owner+0xAE8<=RAM_SIZE:
@@ -186,8 +191,43 @@ class PoseFeed:
                 result.extend(self.effects.ranges())
             if self.mirror is not None:
                 result.extend(self.mirror.ranges())
+                if self.second_owner:
+                    result.extend([(self.second_owner+HEIGHT,4),
+                                   (self.second_owner+CAMERA_STRUCTURE_OFFSET,MIRROR_SIZE)])
         result += original_draw_distance.ranges(self.layout,'screamer2')
         return result
+
+    def pair_views(self,value,data):
+        """Validate the two Combat Mode cameras from a single completed frame."""
+        other=self.second_owner
+        if not other or not self.mirror or not self.api.native_batch:
+            return False
+        # Combat Mode retains 400-row owners. The live output grid is
+        # 198 rows per player with a four-row gap in 400-line coordinates.
+        if any(struct.unpack("<I",data[owner+HEIGHT])[0]!=400 for owner in (self.owner,other)):
+            return False
+        grid=tuple(struct.unpack("<I",data[self.address[k]])[0]
+                   for k in ("view_width","view_height","center_y"))
+        if grid!=(640,198,128):
+            return False
+        raw=data[other+CAMERA_STRUCTURE_OFFSET]
+        angles=struct.unpack_from("<3i",raw)
+        followed,mode=struct.unpack_from("<I4xI",raw,FOLLOWED-CAMERA_STRUCTURE_OFFSET)
+        primary=struct.unpack("<I",data[self.owner+FOLLOWED])[0]
+        if (mode>6 or value["camera_mode"] not in range(7) or primary==followed or
+                any(abs(angle)>2048*1024 for angle in angles)):
+            return False
+        hidden=self.mirror._hidden(data,followed)
+        if not hidden or not self.mirror._hidden(data,primary):
+            return False
+        second=camera_from_pose(struct.unpack_from("<3i",raw,12),angles)
+        second.update(camera_mode=mode,hidden_instance_ids=hidden if mode in (2,5,6) else [])
+        for camera,view in ((value["camera"],"player_one"),(second,"player_two")):
+            camera["projection"].update(height=grid[1]*1.2,cy=grid[2]*1.2)
+            camera.update(source_view=view,projection_source="S2 Combat Mode 198-row grid")
+        value["second_camera"]=original_draw_distance.attach_camera(second,value["original_draw_distance"])
+        value["mirror_enabled"]=False
+        return True
 
     def _legacy(self,ranges):
         a=self.address
@@ -272,7 +312,14 @@ class PoseFeed:
         step=struct.unpack("<f",data[a["step"]])[0]
         value["timing"]={"raw_frame_step_seconds":raw_step if math.isfinite(raw_step) else None,
                          "smoothed_step_seconds":step if math.isfinite(step) else None}
-        if self.epoch_key is not None and (epoch_key!=self.epoch_key or owner!=self.owner):
+        second=None
+        if (self.second_slot is not None and self.api.native_batch and phase=="race"
+                and flags_value&0xc0==0x40 and 2<=car_count<=16):
+            candidate=struct.unpack("<I",data[self.second_slot])[0]
+            if (min(owner,candidate)>=0x1000 and max(owner,candidate)<=RAM_SIZE-MODE-4
+                    and abs(owner-candidate)>=MODE+4):
+                second=value["second_owner"]=candidate
+        if self.epoch_key is not None and (epoch_key!=self.epoch_key or owner!=self.owner or second!=self.second_owner):
             self.invalidate()
         value["original_draw_distance"]=original_draw_distance.distance(self.layout,data,'screamer2')
         value["cache_generation"]=self.cache_generation
@@ -323,6 +370,8 @@ class PoseFeed:
                 raise NotReady("Effect slots changed during scene transition") from error
         if self.mirror is not None:
             self.mirror.update(value, data)
+        if flags_value&0x40 and not self.pair_views(value,data):
+            value["camera"]=None
         return value
 
     def capture_race(self,value):
@@ -348,12 +397,20 @@ class PoseFeed:
         if not 1<=len(cars)<=16 or len(cars)!=value["car_count"]:raise NotReady("S2 scene car count has not settled")
         owner=memory.pointer(memory.link(VIEW_CAMERAS,4));camera_address=owner+CAMERA_STRUCTURE_OFFSET
         if not owner or not memory.readable(camera_address,24):raise NotReady("Main camera is not ready")
+        second=value.get("second_owner")
+        if self.second_slot is not None:
+            split=bool(memory.rd32(memory.link(LINK["flags"],4))&0x40)
+            if split!=bool(second) or (second and (owner!=value["camera_owner"] or
+                    memory.pointer(self.second_slot)!=second or not memory.readable(second,MODE+4))):
+                raise NotReady("S2 camera pair changed during capture")
         actual_key=tuple(memory.rd32(memory.link(LINK["track"]+offset,4)) for offset in (4,8,12,0))
         actual_key += (memory.rd32(memory.link(LINK["rows"],4)),memory.rd32(memory.link(LINK["models"],4)))
         if actual_key!=value["scene_key"]:raise NotReady("Race changed while taking its asset capture")
         self.car_layout = live_parts.car_layout(memory, cars, SCENE, LINK["models"])
         self.effects = LiveEffects(memory, "screamer2")
         self.mirror = LiveMirror(memory, "screamer2", owner, cars, self.effects)
+        self.second_owner=second
+        if second:self.mirror.rear=None
         self.cars,self.owner,self.camera_address,self.epoch_key=cars,owner,camera_address,actual_key
         return memory
 
@@ -374,6 +431,9 @@ class Session:
         self.scene_generation=None;self.capture_pending=False
         self.previous_attract=True
         self.frame=None;self.last_frame_poll=0;self.last_frame_seq=None
+        self.next_frame_slot=0
+        self.view_since_ns=0
+        self.refresh_view=False
         self.overlay_raw=self.overlay_metadata=None;self.overlay_supported=None
         self.hud_publisher=HudPublisher(args.state.parent/"hud")
         self.sky_assets={};self.sky_error=None;self.prepared_epoch=None
@@ -392,15 +452,15 @@ class Session:
             if signature==self.layout_signature:return
             if stat.st_size>1024*1024:raise SnapshotError("Live layout exceeds1MiB")
             layout=Layout(json.loads(self.args.layout.read_text()))
-            self.layout,self.feed=layout,PoseFeed(self.api,layout)
+            self.layout,self.feed=layout,PoseFeed(self.api,layout,getattr(self.args,"hd_split",False))
             self.keyboard.memory=layout
             self.layout_signature=signature;self.scene_key=self.race_epoch=None;self.assets=None
             self.scene_generation=None;self.capture_pending=False
         except FileNotFoundError:
             pass
 
-    def poll_frame(self,now):
-        if now-self.last_frame_poll<1/self.args.frame_hz:return
+    def poll_frame(self,now,*,force=False):
+        if not force and now-self.last_frame_poll<1/self.args.frame_hz:return
         self.last_frame_poll=now
         try:
             overlay=metadata=None
@@ -413,8 +473,11 @@ class Session:
                     else:raise
             if self.overlay_supported is False:data,value=self.api.frame()
             if value["sequence"]!=self.last_frame_seq:
-                path=self.frame_directory/f"frame-{value['sequence']%4}.bgra"
+                # The guest can skip swaps during loading or a camera cut.
+                # Keep the current mirror crop intact until publication.
+                path=self.frame_directory/f"frame-{self.next_frame_slot}.bgra"
                 atomic_bytes(path,data);value["path"]=str(path)
+                self.next_frame_slot=(self.next_frame_slot+1)%4
                 self.frame=value;self.last_frame_seq=value["sequence"]
                 self.overlay_raw,self.overlay_metadata=overlay,metadata
         except (NotReady,urllib.error.URLError,KeyError,ValueError,OSError):pass
@@ -430,6 +493,12 @@ class Session:
         return self.sky_assets[key]
 
     def refresh_after_wait(self):
+        # A view change can invalidate a pair fetched just before the wait.
+        # Try once immediately, then resume the ordinary polling cadence.
+        if self.refresh_view:
+            self.refresh_view=False
+            self.poll_frame(time.monotonic(),force=True)
+            return
         # Keep display I/O off the usual capture-to-publish path. A slow
         # synchronized read can spend 65 ms waiting for the game, by which
         # point the pair fetched before the read may already be too old.
@@ -445,9 +514,15 @@ class Session:
         attract=bool(pose.get("flags",0)&0x80)
         if phase=="race" and attract:phase="attract"
         if phase in {"race","attract"} and age>.15:phase="paused"
+        split=bool(pose.get("flags",0)&0x40)
         native_phase=phase in {"race","attract"}
+        if split:
+            native_phase=(phase=="race" and pose.get("second_camera") and self.overlay_raw is not None
+                          and self.overlay_metadata and self.overlay_metadata.get("complete") is True
+                          and self.overlay_metadata.get("coverage_profile")==HUD_PROFILE)
         ready=bool(self.assets and self.assets["epoch"]==self.race_epoch and native_phase and pose.get("camera") and age<=.15
-                   and fresh_display(self.frame,self.overlay_metadata,now))
+                   and fresh_display(self.frame,self.overlay_metadata,now)
+                   and self.frame["capture_ns"]>=self.view_since_ns)
         assets=dict(self.assets) if ready else None
         if assets is not None:
             assets["world_scene"]=assets.get("world_scene",assets.get("scene"))
@@ -465,6 +540,7 @@ class Session:
                "status":phase,"mode":phase if ready else "framebuffer","running":not self.stop,
                "bridge_pid":os.getpid(),"pose_age_ms":age*1000,"is_attract":attract,"race_flags":pose.get("flags"),
                "read_only":self.read_only,"profile":"screamer2-3dfx-v1",
+               "is_split_screen":split,"second_camera":pose.get("second_camera") if split and ready else None,
                "race_state":pose.get("race_state"),"player_telemetry":None,"timing":pose.get("timing"),
                "cull_back_faces":True,
                "animation_clock":pose.get("animation_clock", 0),
@@ -509,9 +585,17 @@ class Session:
         if not ready:return value
         selected_hud=hud_for_phase(self.hud,phase,pose.get("camera_mode"),self.frame,pose.get("flags",0))
         if selected_hud is not None:value["hud"]=selected_hud
-        if not(pose.get("flags",0)&0x40) and self.overlay_raw is not None and self.overlay_metadata is not None:
-            try:value["hud"]=self.hud_publisher.publish(self.overlay_raw,self.overlay_metadata,phase,pose.get("mirror_enabled",False),pose.get("camera_mode"))
+        if self.overlay_raw is not None and self.overlay_metadata is not None:
+            try:
+                if split:
+                    alpha=self.overlay_raw[3::4]
+                    if 255 not in alpha[:640*240] or 255 not in alpha[640*240:]:
+                        raise ValueError("Missing one player's overlay")
+                value["hud"]=self.hud_publisher.publish(self.overlay_raw,self.overlay_metadata,phase,
+                    not split and pose.get("mirror_enabled",False),pose.get("camera_mode"))
             except (ValueError,OSError,KeyError):pass
+        if split and not value.get("hud",{}).get("complete"):
+            value.update(mode="framebuffer",camera=None,second_camera=None,assets_ready=False,assets=None)
         return value
 
     def input_loop(self):
@@ -531,10 +615,17 @@ class Session:
         """A heartbeat cannot retimestamp the same completed simulation state."""
         old=self.last_pose or {}
         keys=("frame_clock_bits","status","flags","scene_key","camera_owner","camera_mode","cache_generation",
-              "mirror_enabled","hidden_instance_ids","mirror_camera")
+              "mirror_enabled","hidden_instance_ids","mirror_camera","second_camera","second_owner")
         changed=(any(pose.get(key)!=old.get(key) for key in keys)
                  or bool(pose.get("camera"))!=bool(old.get("camera")))
         if changed:
+            # A complete overlay from the previous view can still be fresh
+            # for 150 ms. Compare layout fields only, never moving poses.
+            if old and pose.get("camera") and (
+                    any(old.get(k)!=pose.get(k) for k in ("camera_owner","camera_mode","second_owner","mirror_enabled"))
+                    or (old.get("second_camera") or {}).get("camera_mode")!=(pose.get("second_camera") or {}).get("camera_mode")):
+                self.view_since_ns=pose["sample_monotonic_ns"]
+                self.refresh_view=True
             self.last_pose=pose;self.pose_sequence+=1
         return changed
 
@@ -575,6 +666,10 @@ class Session:
     def handle_pose(self,pose,now):
         """Keep a scene capture pending across throttle skips and wait misses."""
         attract=bool(pose.get("flags",0)&0x80)
+        if pose.get("flags",0)&0x40 and not pose.get("second_owner"):
+            self.assets=None
+            self.retain_pose(pose)
+            return
         if pose["status"]=="race":self.note_scene(pose,attract)
         # Record transitions before capture I/O, which can legitimately be
         # unavailable until a later completed-frame wait.
@@ -652,6 +747,7 @@ def main():
     parser.add_argument("--hud-profile",type=Path)
     parser.add_argument("--game-root",type=Path,help="Owned original S2 game for exact sky archives")
     parser.add_argument("--read-only",action="store_true",help="Disable all keyboard service for automatic-attract diagnostics")
+    parser.add_argument("--hd-split",action="store_true")
     args=parser.parse_args()
     if not 1<=args.poll_hz<=120 or not 1<=args.frame_hz<=60 or not 0<=args.seconds<=86400:
         parser.error("Invalid bounded rate/duration")

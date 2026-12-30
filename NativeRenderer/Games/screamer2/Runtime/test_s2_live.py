@@ -107,6 +107,40 @@ class Guards(unittest.TestCase):
   table=bytearray(values[a['scene']]);struct.pack_into('<I',table,12,0x600000);values[a['scene']]=bytes(table)
   values[0x600000]=struct.pack('<2I',10,0)+bytes(28)
   return feed,values
+ def test_coherent_two_player_views_and_invalidations(self):
+  feed,values=self.cached_fixture()
+  other=0x520000
+  feed.second_slot=feed.layout.link(0x1396cc+4,4)
+  feed.second_owner=other
+  feed.mirror=Mock()
+  feed.mirror.ranges.return_value=[]
+  feed.mirror._hidden.side_effect=lambda data,ptr:['scene:1'] if ptr==2 else ['scene:0']
+  for addr,size in feed.ranges():values.setdefault(addr,bytes(size))
+  values[feed.address['flags']]=struct.pack('<I',0x41)
+  values[feed.second_slot]=struct.pack('<I',other)
+  values[feed.owner+0x1c]=values[other+0x1c]=struct.pack('<I',400)
+  for key,n in (('view_width',640),('view_height',198),('center_y',128)):
+   values[feed.address[key]]=struct.pack('<I',n)
+  values[feed.owner+0xadc]=struct.pack('<I',1)
+  raw=bytearray(values[other+0xa64])
+  struct.pack_into('<I4xI',raw,0xadc-0xa64,2,6)
+  values[other+0xa64]=raw
+  result=feed.read()
+  self.assertAlmostEqual(result['camera']['projection']['height'],237.6)
+  self.assertAlmostEqual(result['second_camera']['projection']['cy'],153.6)
+  for key,n in (('view_width',320),('view_height',200),('view_height',400),('center_y',130)):
+   with patch.dict(values,{feed.address[key]:struct.pack('<I',n)}):
+    self.assertIsNone(feed.read()['camera'])
+  self.assertEqual(result['second_camera']['hidden_instance_ids'],['scene:1'])
+  for height in (0,70,200,401):
+   values[other+0x1c]=struct.pack('<I',height)
+   self.assertIsNone(feed.read()['camera'])
+  values[other+0x1c]=struct.pack('<I',400)
+  values[feed.owner+0xadc]=struct.pack('<I',2)
+  self.assertIsNone(feed.read()['camera'])
+  values[feed.second_slot]=struct.pack('<I',feed.owner)
+  self.assertIsNone(feed.read()['camera'])
+  self.assertIsNone(feed.second_owner)
  def test_cockpit_uses_car_height_even_after_main_view_restored(self):
   feed,values=self.cached_fixture()
   for key,value in (("flags",1),("view_width",640),("view_height",400),("center_y",260),("current_camera",feed.camera_address)):
@@ -166,6 +200,23 @@ class Protocol(unittest.TestCase):
   self.pose['flags']=0x41
   with patch('live_bridge.now_ns',return_value=1_020_000_000):v=self.s.state(self.pose)
   self.assertNotIn('hud',v)
+  self.assertEqual(v['mode'],'framebuffer')
+ @patch('live_bridge.now_ns',return_value=1_020_000_000)
+ def test_split_requires_two_fresh_overlays_and_no_mirror(self,clock):
+  self.pose.update(flags=0x41,second_camera=dict(self.pose['camera']),mirror_enabled=True)
+  self.s.overlay_metadata=dict(self.s.frame,complete=True,coverage_profile='screamer2-3dfx-original',
+                               stride=2560,coverage_pixels=2)
+  pixels=bytearray(2560*480)
+  pixels[3]=255
+  self.s.overlay_raw=bytes(pixels)
+  self.assertEqual(self.s.state(self.pose)['mode'],'framebuffer')
+  pixels[-1]=255
+  self.s.overlay_raw=bytes(pixels)
+  result=self.s.state(self.pose)
+  self.assertEqual(result['mode'],'race')
+  self.assertEqual(result['hud']['rects'],[])
+  self.s.overlay_metadata['sequence']=2
+  self.assertEqual(self.s.state(self.pose)['mode'],'framebuffer')
  def test_camera_mode_is_forwarded_without_changing_projection(self):
   self.pose['camera_mode']=6
   with patch('live_bridge.now_ns',return_value=1_020_000_000):v=self.s.state(self.pose)
@@ -259,6 +310,74 @@ class Protocol(unittest.TestCase):
  def test_duplicate_frame_retains_original_pose_time(self):
   self.s.retain_pose(self.pose);self.assertFalse(self.s.retain_pose(dict(self.pose,sample_monotonic_ns=1_010_000_000)))
   self.assertEqual(self.s.last_pose['sample_monotonic_ns'],1_000_000_000);self.assertEqual(self.s.pose_sequence,1)
+ @patch('live_bridge.now_ns',return_value=1_020_000_000)
+ def test_skipped_swaps_do_not_overwrite_published_mirror_or_hud(self,clock):
+  self.s.args.frame_hz=30
+  self.pose.update(flags=1,camera_mode=2,mirror_enabled=True)
+  def pair(sequence):
+   frame=dict(self.s.frame,sequence=sequence,stride=2560)
+   overlay=dict(frame,complete=True,coverage_profile='screamer2-3dfx-original')
+   pixels=bytes([sequence,0,0,255])*(640*480)
+   return pixels,frame,pixels,overlay
+  paths=[]
+  with patch('live_bridge.paired_display',side_effect=[pair(i) for i in (3,7,11,15,19)]):
+   for seq in (3,7,11,15,19):
+    self.s.poll_frame(seq)
+    state=self.s.state(self.pose)
+    frame=Path(state['framebuffer']['path'])
+    layer=Path(state['hud']['layers'][0]['path'])
+    paths.append((frame,layer))
+    for expected,files in zip(range(seq,0,-4),reversed(paths[-4:])):
+     for path in files:
+      with path.open('rb') as data:self.assertEqual(data.read(1),bytes([expected]))
+  self.assertEqual(len(set(paths)),4)
+ @patch('live_bridge.now_ns',return_value=1_040_000_000)
+ def test_camera_cut_cannot_reuse_previous_dashboard(self,clock):
+  self.pose.update(flags=1,camera_mode=2,mirror_enabled=False)
+  self.s.retain_pose(self.pose)
+  self.assertEqual(self.s.state()['mode'],'race')
+  cockpit=dict(self.pose,camera_mode=6,sample_monotonic_ns=1_020_000_000)
+  self.s.retain_pose(cockpit)
+  self.assertEqual(self.s.state()['mode'],'framebuffer')
+  self.assertNotIn('hud',self.s.state())
+  # A delayed swap from before the cut can have a new sequence number.
+  self.s.frame.update(sequence=2,capture_ns=1_019_000_000)
+  self.assertEqual(self.s.state()['mode'],'framebuffer')
+  self.s.retain_pose(dict(cockpit,frame_clock_bits='b',sample_monotonic_ns=1_035_000_000))
+  self.s.frame.update(sequence=3,capture_ns=1_025_000_000)
+  self.assertEqual(self.s.state()['mode'],'race')
+  self.assertEqual(self.s.state()['camera_mode'],6)
+ @patch('live_bridge.now_ns',return_value=1_040_000_000)
+ def test_mirror_toggle_repolls_once_even_if_display_is_fresh(self,clock):
+  self.s.args.frame_hz=30
+  self.pose.update(flags=1,camera_mode=2,mirror_enabled=False)
+  self.s.retain_pose(self.pose)
+  self.s.retain_pose(dict(self.pose,mirror_enabled=True,sample_monotonic_ns=1_020_000_000))
+  self.s.last_frame_poll=10
+  fresh=dict(self.s.frame,sequence=2,capture_ns=1_035_000_000)
+  with patch('live_bridge.time.monotonic',return_value=10.002),patch('live_bridge.paired_display',return_value=(b'pixels',fresh,None,None)) as request:
+   self.s.refresh_after_wait()
+   self.s.refresh_after_wait()
+   request.assert_called_once()
+  self.assertEqual(self.s.state()['mode'],'race')
+ @patch('live_bridge.now_ns',return_value=1_040_000_000)
+ def test_lower_view_cut_blocks_both_halves_but_motion_does_not(self,clock):
+  self.pose.update(flags=0x41,camera_mode=2,second_camera=dict(self.pose['camera'],camera_mode=2))
+  self.s.overlay_metadata=dict(self.s.frame,complete=True,coverage_profile='screamer2-3dfx-original',
+                               stride=2560,coverage_pixels=2)
+  pixels=bytearray(2560*480)
+  pixels[3]=pixels[-1]=255
+  self.s.overlay_raw=bytes(pixels)
+  self.s.retain_pose(self.pose)
+  lower=dict(self.pose['second_camera'],position=[10,20,30])
+  self.s.retain_pose(dict(self.pose,second_camera=lower,sample_monotonic_ns=1_010_000_000))
+  self.assertEqual(self.s.state()['mode'],'race')
+  self.s.retain_pose(dict(self.pose,second_camera=dict(lower,camera_mode=4),sample_monotonic_ns=1_020_000_000))
+  self.assertEqual(self.s.state()['mode'],'framebuffer')
+  self.assertIsNone(self.s.state()['second_camera'])
+  self.s.frame.update(sequence=2,capture_ns=1_025_000_000)
+  self.s.overlay_metadata.update(self.s.frame)
+  self.assertEqual(self.s.state()['mode'],'race')
  def test_canonical_asset_paths_preserved(self):
   with patch('live_bridge.now_ns',return_value=1_020_000_000):v=self.s.state(self.pose)
   self.assertEqual(v['assets']['world_scene'],self.s.assets['scene']);self.assertEqual(v['assets']['cars_scene'],self.s.assets['cars'])

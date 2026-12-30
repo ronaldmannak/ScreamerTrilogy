@@ -25,6 +25,7 @@ static bool validRallyExtent(NSUInteger w,NSUInteger h) {
 }
 
 static NSUInteger rallyScale(ChinaRole role,NSUInteger w,NSUInteger h) {
+    if(role==ChinaRole::Paint || role==ChinaRole::Rim)return std::max(w,h)>128?4:8;
     if(role==ChinaRole::Rubber)return 16;
     if(role==ChinaRole::Road || role==ChinaRole::Forest || role==ChinaRole::Surface)return 4;
     return std::max(w,h)>128?4:8;
@@ -75,6 +76,11 @@ static ChinaRole rallyEffectRole(NSString *effect,BlendMode mode) {
     if(!effect && mode==BlendMode::Modulate2x)return ChinaRole::Beam;
     return ChinaRole::None;
 }
+
+using MaterialRequests=std::map<NSUInteger,ChinaRole>;
+static bool bakeMaterials(const MaterialRequests &requests,NSMutableArray<id<MTLTexture>> *textures,
+                          id<MTLCommandQueue> queue,id<MTLLibrary> library,NSArray *art,
+                          uint32_t course,uint32_t row,NSUInteger budget);
 
 // The scene loader runs on its own queue. Only publish the replacement
 // set once both the compute pass and mip generation have completed.
@@ -132,6 +138,17 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
         if(!tex)return {};
         [art addObject:tex];
     }
+    if(!bakeMaterials(requests,textures,queue,library,art,track,spec.row,256*1024*1024))return {};
+    result.track=track;
+    result.materials=worldCount;
+    result.effects=requests.size()-worldCount;
+    return result;
+}
+
+static bool bakeMaterials(const MaterialRequests &requests,NSMutableArray<id<MTLTexture>> *textures,
+                          id<MTLCommandQueue> queue,id<MTLLibrary> library,NSArray *art,
+                          uint32_t course,uint32_t row,NSUInteger budget) {
+    if(requests.empty() || art.count!=5)return false;
     auto kernel=[library newFunctionWithName:@"rallyMaterial"];
     if(!kernel)return {};
     auto pipeline=[queue.device newComputePipelineStateWithFunction:kernel error:nil];
@@ -141,19 +158,29 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
     if(!encoder)return {};
     [encoder setComputePipelineState:pipeline];
     for(NSUInteger n=0;n<art.count;++n)[encoder setTexture:art[n] atIndex:n+2];
-    uint32_t chart[2]={static_cast<uint32_t>(track),spec.row};
+    uint32_t chart[2]={course,row};
     [encoder setBytes:chart length:sizeof(chart) atIndex:1];
     NSMutableDictionary<NSNumber *,id<MTLTexture>> *pending=[NSMutableDictionary dictionary];
+    // Reserve a 2x mip chain for every later slot before spending spare
+    // memory on a larger image. Otherwise one large early cutout can
+    // force the entire bank to fall back, even when all slots fit at 2x.
+    NSUInteger reserved=0;
+    for(const auto &entry:requests){
+        auto tex=textures[entry.first];
+        if(!validRallyExtent(tex.width,tex.height)){[encoder endEncoding];return false;}
+        reserved+=detailCost(tex.width,tex.height,2);
+    }
+    if(reserved>budget){[encoder endEncoding];return false;}
     NSUInteger bytes=0;
     for(const auto &[index,role]:requests){
         id<MTLTexture> base=textures[index];
-        if(!validRallyExtent(base.width,base.height)){[encoder endEncoding];return {};}
+        reserved-=detailCost(base.width,base.height,2);
         // Road detail is also projected at render time. Reserve the
         // highest resolution for close cutouts and architectural details.
         NSUInteger scale=rallyScale(role,base.width,base.height);
-        if(bytes+detailCost(base.width,base.height,scale)>256*1024*1024)scale=2;
+        if(bytes+reserved+detailCost(base.width,base.height,scale)>budget)scale=2;
         NSUInteger w=base.width*scale,h=base.height*scale;
-        if(bytes+detailCost(base.width,base.height,scale)>256*1024*1024){[encoder endEncoding];return {};}
+        if(bytes+detailCost(base.width,base.height,scale)>budget){[encoder endEncoding];return false;}
         auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                     width:w height:h mipmapped:YES];
         d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
@@ -176,8 +203,5 @@ static RallyScenery prepareRallyScenery(NSDictionary *scene,const std::vector<Ba
     [command commit];[command waitUntilCompleted];
     if(command.status!=MTLCommandBufferStatusCompleted)return {};
     for(NSNumber *index in pending)textures[index.unsignedIntegerValue]=pending[index];
-    result.track=track;
-    result.materials=worldCount;
-    result.effects=pending.count-worldCount;
-    return result;
+    return true;
 }

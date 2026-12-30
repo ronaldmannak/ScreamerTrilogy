@@ -19,7 +19,7 @@ python3 -B Session.py \
   --max-seconds 120 --audio dummy --read-only
 ```
 
-For a packaged app, always pass `--resources /path/App.app/Contents/Resources`; the standalone `/Applications` source defaults are then unused. With no GUI parent, diagnostics require a finite duration at most 600 seconds. `--read-only` disables the entire keyboard worker. Only input-free automatic demos have validated these S2 upgrades; no scripted player-race inputs have been approved or run.
+For a packaged app, always pass `--resources /path/App.app/Contents/Resources`; the standalone `/Applications` source defaults are then unused. With no GUI parent, diagnostics require a finite duration at most 600 seconds. `--read-only` disables the entire keyboard worker. Separate [player-race checks](../../Validation/road-hd-live.md) used the normal keyboard API with isolated saves. These covered England and two-player Combat Mode. To enable the experimental paired cameras, select **HD scenery, interface and anti-aliasing** in Upgraded.
 
 ## Packaging inventory
 
@@ -58,7 +58,7 @@ The main camera is the view pointer at `0x1396cc` plus `0xa64`. Projection is ve
 
 The upgraded path now composes transparent pixels from exact final original Voodoo LFB writes, including same-color writes, rather than rectangular sky/road crops around text. The engine separately recognizes the three original gauge-needle line primitives. HUD completeness requires recognized coverage; a race also requires those needle primitives to have been observed. The rear view is the intentional opaque exception: it preserves the original 3D image within its verified mirror viewport. The original palette/source artwork remains unchanged.
 
-Original sky/cloud textures are extracted from the owned track archives, checked against the live texture memory and mapped from original sky flags/colors and camera state. A bounded input-free automatic demo validated native 3840×2160 geometry, active sky and transparent original overlays with zero GPU/parser errors. This does not validate player controls, every dashboard/needle state, projected labels, transient messages, split-screen or all tracks. Unsupported or incomplete coverage retains explicit fallback/partial-HUD status; it is not silently promoted to complete.
+Original sky/cloud textures are extracted from the owned track archives, checked against the live texture memory and mapped from original sky flags/colors and camera state. A bounded input-free automatic demo validated native 3840×2160 geometry, active sky and transparent original overlays with zero GPU/parser errors. Full coverage of dashboard and needle states, projected labels, transient messages and tracks remains open. Unsupported or incomplete coverage retains explicit fallback or partial-HUD status.
 
 Car roots update live; wheel/part poses remain frozen at extraction, with approximate reflection UV and batch-sorted transparency inherited from the current exporter. Smoke, shadows and some material/camera effects remain incomplete. This is not an all-track or long-session fidelity claim.
 

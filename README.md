@@ -11,6 +11,13 @@ Each app offers two experiences after setup:
 - **Classic:** original graphics, original 4:3 framing and original draw distance.
 - **Upgraded:** Metal rendering at the window/display's pixel resolution, including Retina scaling, a wider **16:9 field of view**, and **full-track draw distance**. Widescreen extends the horizontal view. In Rally, **HD scenery, interface and anti-aliasing** enhances all seven tracks, adds 8× anisotropic road filtering, and reconstructs the original cockpit, HUD and menus at display resolution. Every course has its own scenery artwork and panorama. Rally also adds a vector tachometer, contact shadows, a widescreen menu surround and experimental two-player Metal views. The optional personal car kit enables live track reflections on supported windows. This [optional pack](NativeRenderer/Tools/RallyTextures/README.md#optional-track-textures) starts off and uses your local game import.
 
+In **Screamer** and **Screamer 2**, Upgraded offers two independent options. Both start off.
+
+- **High-resolution car textures** reconstructs paint, decals and keyed wheel faces from the local game. Compatible tire surfaces use the wheel's rotation to orient the tread.
+- **HD scenery, interface and anti-aliasing** adds road and verge materials, local sky detail, scenery reconstruction and 8× anisotropic road filtering. The renderer smooths scene edges before drawing the live HUD. This option also enables experimental two-player Metal rendering in Screamer 2. The original combined picture remains available when the two cameras or overlays cannot be validated.
+
+These two games use the player's own liveries and panoramas with additional procedural detail. They do not require a separate car kit. See the [material and fallback notes](NativeRenderer/NativePreview/README-live.md#screamer-and-screamer-2-hd-materials).
+
 The original game logic runs in DOSBox. Physics retains approximately **50 Hz** for Screamer and Screamer 2, and **33 Hz** for Rally. Metal presentation targets **60 FPS**, interpolating camera/car snapshots between game updates. Menus, loading screens and unsupported views use the original framebuffer.
 
 ## Live race conditions
@@ -83,7 +90,7 @@ In Screamer 2 and Rally, Night uses the original black Glide haze table for the 
 
 Metal remains experimental. Very fast wheel motion can alias between samples. Older recordings or unreadable car archives can fall back to fixed part poses. Transparency, palette shading, split-screen and race transitions still need broader comparison with the originals. Full-track drawing can reveal gaps in the original scenery. Unsupported composition falls back to the original framebuffer.
 
-Source-only tests cover import validation, failure cleanup and publication guards. Local data-import, packaging, launch-option and offscreen checks do not establish complete player-race coverage or compatibility across Macs. Historical renderer measurements and their scope are documented in [renderer validation](NativeRenderer/README.md#verified-milestone-and-limitations) and [per-game coverage](NativeRenderer/Games/README.md).
+Source-only tests cover import validation, failure cleanup and publication guards. Local data-import, packaging, launch-option and offscreen checks do not establish complete player-race coverage or compatibility across Macs. See [HD driving checks](NativeRenderer/Validation/road-hd-live.md) for player races and split-screen coverage. Historical renderer measurements and their scope are documented in [renderer validation](NativeRenderer/README.md#verified-milestone-and-limitations) and [per-game coverage](NativeRenderer/Games/README.md).
 
 ## Tests without original game data
 

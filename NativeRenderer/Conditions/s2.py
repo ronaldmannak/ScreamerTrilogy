@@ -192,6 +192,7 @@ class NightWorld:
         require(len(self.normals) == len(self.vertices) // 3, 'Original S2 Night normals differ from the mesh extent')
         write_array(self.output / 'normals.bin', self.normals)
         scene = {'schema': 'screamer-scene/v1', 'title': f'Screamer 2: original {self.condition_name} track {self.track_id + 1}',
+                 'track_id': self.track_id,
                  'provenance': self.provenance, 'animation_clock': self.clock & 0xffff,
                  'coordinates': {'handedness': 'left', 'up': '+Y', 'units': 'original game world units',
                                  'vertices': 'part-local for transform_frames, otherwise world positions',
@@ -219,16 +220,14 @@ def original_condition(capture):
     return ('day', 'night', 'fog')[condition]
 
 
-def _export_bank(game_root, track_id, base_world_path, base_cars_path, output, *, capture,
-                 read_entry, condition, export_cars=None):
-    """Decode one MAP/CARS/ENV bit without changing the captured engine condition."""
-    game_root, output = Path(game_root), Path(output)
+def export_world(game_root, track_id, condition, world, read_entry, *, capture=None, camera=None):
+    """Decode the world independently for a race or an offline course check."""
+    game_root, world = Path(game_root), Path(world)
     require(sha((game_root / 'S2_3DFX.EXE').read_bytes()) == EXE_SHA256, 'Original S2 executable profile differs')
+    require(type(track_id) is int and 0 <= track_id <= 6, 'Unknown original S2 track')
     require(condition in (0, 1), 'Unknown original S2 asset bank')
-    require(not output.exists(), 'Refusing to overwrite an existing original condition cache')
-    output.mkdir(parents=True)
-    world = output / 'world'
-    (world / 'textures').mkdir(parents=True)
+    world.mkdir(parents=True, exist_ok=False)
+    (world / 'textures').mkdir()
     bank_path = game_root / f'GFX/MAP{track_id + 1}H{condition}2.DAT'
     env_path = game_root / f'GFX/ENVP{track_id + 1}{condition}2.DAT'
     entries, provenance = {}, {}
@@ -238,14 +237,28 @@ def _export_bank(game_root, track_id, base_world_path, base_cars_path, output, *
     env_hic, provenance['ENV.HIC'] = read_entry(env_path, 'ENV.HIC')
     assets = RawAssets(entries['UNR'], entries['MLB'], entries['HIC'], world,
                        env_mlb=env_mlb, env_hic=env_hic)
-    base_world = json.loads(Path(base_world_path).read_text())
-    world_provenance = {'ram_sha256': capture.sha256, 'original_executable_sha256': EXE_SHA256,
+    world_provenance = {'original_executable_sha256': EXE_SHA256,
                         'source': 'Owned original S2 MAP/ENV assets decoded offline; simulation unchanged',
                         'condition': condition, 'track_id': track_id, 'archive': f'GFX/{bank_path.name}',
                         'environment_archive': f'GFX/{env_path.name}', 'original_entries': provenance}
-    NightWorld(assets, entries['MMP'], world, camera=base_world.get('camera'),
+    if capture is not None:
+        world_provenance['ram_sha256'] = capture.sha256
+    NightWorld(assets, entries['MMP'], world, camera=camera,
                provenance=world_provenance, track_id=track_id,
-               clock=capture.rd32(capture.link(0x154770, 4)), condition=condition).export()
+               clock=capture.rd32(capture.link(0x154770, 4)) if capture is not None else 0,
+               condition=condition).export()
+
+
+def _export_bank(game_root, track_id, base_world_path, base_cars_path, output, *, capture,
+                 read_entry, condition, export_cars=None):
+    """Decode one MAP/CARS/ENV bit without changing the captured engine condition."""
+    game_root, output = Path(game_root), Path(output)
+    require(not output.exists(), 'Refusing to overwrite an existing original condition cache')
+    output.mkdir(parents=True)
+    world = output / 'world'
+    base_world = json.loads(Path(base_world_path).read_text())
+    export_world(game_root, track_id, condition, world, read_entry,
+                 capture=capture, camera=base_world.get('camera'))
     if export_cars is None:
         from rally import export_night_cars
         export_cars = export_night_cars

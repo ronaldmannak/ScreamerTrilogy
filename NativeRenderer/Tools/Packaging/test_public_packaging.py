@@ -54,6 +54,25 @@ class PublicPackagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verifier.verify_public(self.app)
 
+    def test_road_materials_are_separate_and_immutable(self):
+        sys.path.insert(0, str(ROOT.parent / 'RallyTextures'))
+        from track_pack import stage_public_art
+        folder = self.resources / 'RoadHD'
+        stage_public_art(folder, road=True)
+        for game in ('screamer', 'screamer2', 'screamerrally'):
+            (self.resources / 'SelectionConfig.json').write_text(json.dumps({
+                'requires_import': True, 'game': game}))
+            if game == 'screamerrally':
+                with self.assertRaises(ValueError):
+                    verifier.verify_public(self.app)
+            else:
+                self.assertEqual(verifier.verify_public(self.app)['game'], game)
+        (self.resources / 'SelectionConfig.json').write_text(json.dumps({
+            'requires_import': True, 'game': 'screamer'}))
+        (folder / 'interior.png').write_bytes(b'unverified')
+        with self.assertRaisesRegex(ValueError, 'Unreviewed'):
+            verifier.verify_public(self.app)
+
     def tearDown(self):
         self.temporary.cleanup()
 

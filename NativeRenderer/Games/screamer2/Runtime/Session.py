@@ -19,6 +19,7 @@ def main():
  p.add_argument('--session-dir',type=Path,required=True);p.add_argument('--data-dir',type=Path,required=True);p.add_argument('--parent-pid',type=int)
  p.add_argument('--engine',type=Path);p.add_argument('--game-root',type=Path);p.add_argument('--ovl',type=Path);p.add_argument('--extractor-dir',type=Path)
  p.add_argument('--max-seconds',type=float,default=0);p.add_argument('--audio',choices=('on','dummy'),default='on');p.add_argument('--read-only',action='store_true')
+ p.add_argument('--hd-split',action='store_true')
  a=p.parse_args()
  if not(0<=a.max_seconds<=86400)or(a.parent_pid is not None and a.parent_pid<=1)or(not a.parent_pid and not 0<a.max_seconds<=600):p.error('Require a GUI parent or a bounded diagnostic duration<=600s')
  resources=a.resources.resolve()if a.resources else None;live=resources/'Live'if resources else Path(__file__).resolve().parent
@@ -45,6 +46,7 @@ def main():
   bridge_args=['--base-url',f'http://127.0.0.1:{port}','--layout',session/'layout.json','--state',state_path,'--input',session/'input.json','--cache-root',session/'assets','--extractor-dir',extractor,'--seconds',a.max_seconds,'--game-root',game]
   if a.parent_pid:launch_args+=['--parent-pid',a.parent_pid];bridge_args+=['--parent-pid',a.parent_pid]
   if a.read_only:bridge_args+=['--read-only']
+  if a.hd_split:bridge_args+=['--hd-split']
   if(live/'hud-profile.json').is_file():bridge_args+=['--hud-profile',live/'hud-profile.json']
   launcher=spawn(live/'Execution/launch_engine.py',launch_args,'engine-launcher');bridge=spawn(live/'bridge/live_bridge.py',bridge_args,'bridge')
   info={'profile':'screamer2-3dfx-v1','port':port,'api_base_url':f'http://127.0.0.1:{port}','engine_launcher_pid':launcher.pid,'bridge_pid':bridge.pid,'gui_pid':a.parent_pid,'session_pid':os.getpid(),'data_dir':str(a.data_dir),'read_only':a.read_only,'maximum_seconds':a.max_seconds,'state':str(state_path)}

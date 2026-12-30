@@ -38,6 +38,20 @@ The headless geometry test replays the 37 Night bank loads and 19 direct Day/Fog
 
 For S2 and Rally fixtures with Fog, the integration probe supplies a controlled rear camera and a distinctive guest framebuffer color. It checks that weather changes replace only the centered 320 × 84 mirror, and that the original crop returns with the starting conditions. This isolates viewport compositing from guest camera acquisition, which is covered separately in `bridge/test_live_mirror.py`.
 
+## Private HD comparison
+
+Run this in a GPU queue job on a Mac with a local game import and an existing captured state. The state needs the matching scene files, camera and complete HUD. Keep the output private. Each run writes a local comparison page, images and per-pass reports to a fresh directory.
+
+```sh
+python3 NativeRenderer/NativePreview/Tests/check_road_hd.py \
+  --build NativeRenderer/build-public --game "Screamer 2" \
+  --state /path/to/captured/state.json --output NativeRenderer/build-compare-s2
+```
+
+The checker uses a separate input sink. It holds a recorded pose while the production app loads the matching resources, checks the two HD switches independently and together, and renders at 1920 × 1080. Rally uses its public scenery switch only. The second Screamer 2 view is a controlled offset with an empty overlay to exercise viewport composition. Guest camera extraction and HUD coverage have separate synthetic tests. The comparison cannot establish player input, live timing or complete track coverage.
+
+For the first two games it also renders every imported course separately at 960 × 540, including the five alternate night banks in Screamer 2. These are static scene checks with no driver input. The checks require nonzero counts of enhanced scenery and terrain draws on each course.
+
 ## Private car motion check
 
 `CarMotionRegression.mm` takes a private S2 or Rally live fixture with articulated cars. It renders each side of every car and changes one wheel at a time. The test requires visible changes near that axle and no pixel changes elsewhere. It holds the body, other parts and texture selectors fixed.

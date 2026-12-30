@@ -34,16 +34,18 @@ class Guards(unittest.TestCase):
         with TemporaryDirectory() as folder,patch('live_s1.LiveAPI') as api, \
                 patch('live_s1.S1NativeGraphics') as graphics:
             b.a.state=Path(folder)/'state.json'
-            api.return_value.frame.return_value=(b'frame',{'sequence':1})
-
             def capture(sequence,mode):
                 meta=dict(template,sequence=sequence,original_hud_mode=mode)
+                api.return_value.frame.return_value=(str(sequence).encode(),{'sequence':sequence})
                 graphics.return_value.hud.return_value=(str(sequence).encode(),meta)
                 with patch.object(b.hud_wake,'wait',side_effect=lambda _:setattr(b,'stop',True)):
                     b.frame_worker()
                 b.stop=False
 
             def check_pixels(state,sequence):
+                frame=state['framebuffer']
+                self.assertEqual(frame['sequence'],sequence)
+                self.assertEqual(Path(frame['path']).read_bytes(),str(sequence).encode())
                 layer=state['hud']['layers'][0]
                 self.assertEqual(layer['sequence'],sequence)
                 self.assertEqual(Path(layer['path']).read_bytes(),str(sequence).encode())
@@ -67,6 +69,7 @@ class Guards(unittest.TestCase):
             check_pixels(json.loads(b.a.state.read_bytes()),21)
             check_pixels(b.state(synchronize=True),32)
             self.assertLessEqual(len(list((Path(folder)/'frames').glob('hud-*.bgra'))),4)
+            self.assertLessEqual(len(list((Path(folder)/'frames').glob('frame-*.bgra'))),4)
 
     @patch('live_s1.now_ns',return_value=1_000_000_000)
     def test_expired_race_keeps_only_scene_identity(self,clock):

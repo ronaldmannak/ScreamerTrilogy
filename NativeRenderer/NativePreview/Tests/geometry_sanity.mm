@@ -610,8 +610,42 @@ int main() {
     auto splitFrame=players();
     assert(splitFrame.hasCamera && splitFrame.split && splitFrame.pose.rear.valid);
     assert(splitFrame.pose.rear.eye.x==4 && splitFrame.rearHidden.count("scene:2"));
+    stacked[@"profile"]=@"screamer2-3dfx-v1";
+    assert(!players().hasCamera);
+    NSMutableDictionary *combat=[grid mutableCopy];
+    combat[@"height"]=@237.6;combat[@"cy"]=@153.6;
+    one[@"projection"]=combat;
+    assert(!players().hasCamera);
+    two[@"projection"]=combat;
+    assert(players().split && players().pose.rear.valid);
+    stacked[@"is_split_screen"]=@NO;
+    assert(!players().hasCamera);
+    stacked[@"is_split_screen"]=@YES;
+    assert(roadScene(@"Screamer (1995): original track 1"));
+    assert(roadScene(@"Screamer 2: original Night track 3"));
+    assert(!roadScene(@"Screamer Rally: captured original track"));
+    assert(!roadScene(nil));
+    NSSet *vehicles=roadVehicles(@{@"instances":@[
+        @{@"id":@"car",@"part_names":@[@"MV_mauto"]},
+        @{@"id":@"rim",@"part_names":@[@"flx"]},
+        @{@"id":@"smoke",@"part_names":@[@"aSMOKE"]}]},true);
+    assert(vehicles.count==2 && [vehicles containsObject:@"rim"] && ![vehicles containsObject:@"smoke"]);
+    NSMutableArray *wheelActors=[NSMutableArray array],*wheelParts=[NSMutableArray array];
+    for(NSString *root in @[@"first",@"second"]){
+        for(NSString *name in @[@"MV_mauto",@"flx",@"fli",@"fri",@"frx",@"rri",@"rli",@"blx",@"brx"]){
+            NSString *key=[root stringByAppendingString:name];
+            [wheelActors addObject:@{@"id":key,@"original_root":root,@"model":@1}];
+            [wheelParts addObject:@{@"id":key,@"part_names":@[name]}];
+        }
+    }
+    auto axles=independentAxles(@{@"instances":wheelParts,@"dynamic_instances":wheelActors});
+    assert(axles.contacts.size()==2 && axles.faces.size()==8);
+    assert(axles.faces.at(2)==1 && axles.faces.at(11)==10 && axles.faces.at(15)==16);
+    [wheelActors removeLastObject];
+    assert((independentAxles(@{@"instances":wheelParts,@"dynamic_instances":wheelActors}).contacts.size()==1));
     two[@"projection"]=rearCamera[@"projection"];assert(!players().hasCamera);
-    two[@"projection"]=grid;
+    two[@"projection"]=combat;
+    assert(players().split);
     [stacked removeObjectForKey:@"hud"];assert(!players().hasCamera);
     [stacked removeObjectForKey:@"second_camera"];assert(!players().hasCamera);
     HudRect dash{0,0,640,480,"center"};

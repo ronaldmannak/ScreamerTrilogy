@@ -17,7 +17,7 @@ import struct
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'RallyArtwork'))
-from rally_art import PUBLIC_ART
+from rally_art import PUBLIC_ART, ROAD_ART
 
 GAME_EXTENSIONS = {'.exe', '.gog', '.img', '.iso', '.cue', '.ovl', '.pcx', '.bkk', '.lbm', '.mlb', '.unr'}
 GAME_DIRS = {'game', 'cars', 's1scenes', 'replay', 'textures', 'captures'}
@@ -51,15 +51,19 @@ def verify_public(app):
     cars = resources / 'RallyCarsHD'
     if cars.exists() or cars.is_symlink():
         raise ValueError('Private car pack in public app')
-    terrain = resources / 'RallyTracksHD'
-    if terrain.exists() or terrain.is_symlink():
-        if (profile['game'] != 'screamerrally' or terrain.is_symlink() or not terrain.is_dir()
-                or {f.name for f in terrain.iterdir()} != {*PUBLIC_ART, 'manifest.json'}
+    for folder, games, art, version in (
+            ('RallyTracksHD', ('screamerrally',), PUBLIC_ART, 'rally-terrain-v1'),
+            ('RoadHD', ('screamer', 'screamer2'), ROAD_ART, 'road-hd-v1')):
+        terrain = resources / folder
+        if not terrain.exists() and not terrain.is_symlink():
+            continue
+        if (profile['game'] not in games or terrain.is_symlink() or not terrain.is_dir()
+                or {f.name for f in terrain.iterdir()} != {*art, 'manifest.json'}
                 or any(f.is_symlink() or not f.is_file() for f in terrain.iterdir())):
             raise ValueError('Unexpected public terrain pack')
-        if (terrain / 'manifest.json').read_bytes() != b'{"format": "rally-terrain-v1"}':
+        if (terrain / 'manifest.json').read_bytes() != json.dumps({'format': version}).encode():
             raise ValueError('Unexpected public terrain manifest')
-        for name, digest in PUBLIC_ART.items():
+        for name, digest in art.items():
             if hashlib.sha256((terrain / name).read_bytes()).hexdigest() != digest:
                 raise ValueError('Unreviewed public terrain art')
     files = []
