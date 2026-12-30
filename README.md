@@ -34,7 +34,7 @@ Night availability follows the original assets. Screamer supports Palm Town's co
 
 Fog reproduces the original 64-byte Glide table generator and its camera-depth lookup, `B8B8B8` fog color, sky-off `BDF7` constant fill and 25,000-unit fog falloff parameter. The game's draw-distance policy remains separate. Fog uses Day world/car/reflection banks even when switched from Night. It is available on Screamer 2's six regular tracks and all seven Rally tracks, including Stadium. Screamer 2's bonus track explicitly disables the original condition effects. The first Screamer has no verified native Fog mode, so its Fog item is disabled. An originally foggy race is labeled **Original (Fog)**. The software renderer's `DEPTH*.DPT` files are separate palette maps; the 3dfx versions generate their hardware fog table in code.
 
-The renderer translates Screamer's palette light/shadow masks to true-color alpha blending. Screamer 2 and Rally preserve the original light-cone blend equations, including destination-color modulation. Original game data stays in your local import or private app bundle.
+Screamer uses the original palette tables for indexed light and shadow masks when available. HD filtering blends the resolved colors at mask edges. Screamer 2 and Rally preserve the original light-cone blend equations, including destination-color modulation. Original game data stays in your local import or private app bundle.
 
 ## First launch: import your game
 
@@ -78,7 +78,7 @@ python3 NativeRenderer/Tools/Packaging/build_public.py \
   --output NativeRenderer/build-public
 ```
 
-The output contains `Screamer.app`, `Screamer 2.app` and `Screamer Rally.app`. Both output directories must be fresh. Build outputs stay in ignored `NativeRenderer/build-*/` directories. `--game screamer`, `--game screamer2` or `--game screamerrally` builds a selected game; the default builds all three. Public packages default to **0.4.0 / build 13** and bundle their ARM64 engine, Python and libraries. Homebrew and build tools are build-time dependencies.
+The output contains `Screamer.app`, `Screamer 2.app` and `Screamer Rally.app`. Both output directories must be fresh. Build outputs stay in ignored `NativeRenderer/build-*/` directories. `--game screamer`, `--game screamer2` or `--game screamerrally` builds a selected game; the default builds all three. Public packages default to **0.5.0 / build 19** and bundle their ARM64 engine, Python and libraries. Homebrew and build tools are build-time dependencies.
 
 The public builder takes runtime and compiler inputs without original game files. It checks for known game payloads, signing credentials and changes to the startup placeholder. Local builds default to ad hoc signatures. For distribution, use the [Developer ID and notarization workflow](docs/PUBLISHING.md#signing-and-notarizing-on-a-mac) on a Mac with the signing identity and notary credentials in Keychain. Review dependency notices and corresponding source before publishing a binary release.
 

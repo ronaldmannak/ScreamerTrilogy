@@ -39,7 +39,7 @@ The exporter refuses an existing output file and refuses an output inside the re
 
 ## Importing owned game files
 
-The public app/import contract targets version **0.4.0 / build 13**. The import CLI is:
+The public app/import contract targets version **0.5.0 / build 19**. The import CLI is:
 
 ```sh
 python3 NativeRenderer/Importer/import_game.py \
@@ -79,7 +79,7 @@ python3 NativeRenderer/Tools/Packaging/build_public.py \
   --output /path/to/fresh-public-build
 ```
 
-The default builds all three game-data-free apps at version **0.4.0 / build 13**. The minimum for every public app and helper is **macOS 27.2**. The builder checks bundled Mach-O deployment targets and raises the minimum when a dependency requires a newer macOS version. It does not require original game data as a build input. The public apps must be inventoried separately from the complete private working copies; keep the latter for recovery.
+The default builds all three game-data-free apps at version **0.5.0 / build 19**. The minimum for every public app and helper is **macOS 27.2**. The builder checks bundled Mach-O deployment targets and raises the minimum when a dependency requires a newer macOS version. It does not require original game data as a build input. The public apps must be inventoried separately from the complete private working copies; keep the latter for recovery.
 
 See the import tool's `--help` and public packager's `--help` for their implemented options and current limitations. Verify import, launch, signing, corresponding-source packaging and the final game-data inventory for the exact artifact you distribute.
 

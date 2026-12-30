@@ -84,7 +84,7 @@ def fixture(title, path, content, out):
     return state
 
 
-def capture(binary, directory, state, name, flags):
+def capture(binary, directory, state, name, flags, *, width=1920, height=1080, frames=2):
     # Replay only a copy, with a private input sink. Publish the identical
     # pose until the asynchronous scene load finishes and Metal has drawn.
     live = directory / 'state.json'
@@ -97,8 +97,8 @@ def capture(binary, directory, state, name, flags):
         tmp.write_text(json.dumps(state))
         tmp.replace(live)
     publish()
-    command = [binary, '--live', live, '--input', directory / 'sink.json', '--width', '1920',
-               '--height', '1080', '--frames', '2', '--offscreen', image, '--report', report, *flags]
+    command = [binary, '--live', live, '--input', directory / 'sink.json', '--width', str(width),
+               '--height', str(height), '--frames', str(frames), '--offscreen', image, '--report', report, *flags]
     with subprocess.Popen(command, env=dict(os.environ, SCREAMER_SUPPORT_DIRECTORY=str(directory))) as process:
         try:
             deadline = time.monotonic() + 60
@@ -237,6 +237,8 @@ def main():
     p.add_argument('--game', required=True, choices=PROFILES)
     p.add_argument('--state', required=True, type=Path)
     p.add_argument('--content', type=Path)
+    p.add_argument('--check-4k', action='store_true',
+                   help='Render 120 offscreen 3840x2160 frames at the captured pose')
     args = p.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -251,6 +253,12 @@ def main():
     for name, flags in cases:
         results[name] = capture(binary, out, state, name, flags)
         print(args.game, name, results[name], flush=True)
+    if args.check_4k:
+        flags = ['--hd-tracks'] + (['--hd-cars'] if road else [])
+        results['4k'] = capture(binary, out, state, '4k', flags, width=3840, height=2160, frames=120)
+        report = json.loads((out / '4k.json').read_text())
+        assert (report['render_width'], report['render_height']) == (3840, 2160)
+        assert report['native_world_frames'] >= 120 and report['hd_aa_active']
     compare(args.game, out, state)
     if args.game == 'Screamer 2':
         check_split(binary, out, state)

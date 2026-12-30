@@ -124,18 +124,31 @@ struct S1PaletteTable {
     uchar nearest[64*64*64];
     uchar4 rgba[64*256];
 };
+float4 s1Shade(uint row,uint index,float4 destination,device const S1PaletteTable &table) {
+    // These zero-strength rows are identity maps in all six tracks.
+    if(row==0u || row==32u || row==48u)return destination;
+    return float4(table.rgba[row*256u+index])/255.0f;
+}
 fragment float4 s1PaletteFragment(VertexOut v [[stage_in]], float4 destination [[color(0)]],
                                   texture2d<uint,access::read> mask [[texture(0)]],
+                                  constant Uniforms &u [[buffer(1)]],
                                   device const S1PaletteTable &table [[buffer(2)]]) {
     uint2 extent=uint2(mask.get_width(),mask.get_height());
-    uint2 pixel=min(uint2(saturate(v.uv)*float2(extent)),extent-1u);
-    uint row=mask.read(pixel).r;
-    // The three zero-strength rows are identity maps in all six tracks.
-    // Preserve high-resolution background colors outside the effect.
-    if(row==0u || row==32u || row==48u)return destination;
+    float2 pos=saturate(v.uv)*float2(extent);
     uint3 rgb=uint3(saturate(destination.rgb)*63.0f+0.5f);
     uint index=table.nearest[(rgb.r*64u+rgb.g)*64u+rgb.b];
-    return float4(table.rgba[row*256u+index])/255.0f;
+    if(u.options.x<1.5f)
+        return s1Shade(mask.read(min(uint2(pos),extent-1u)).r,index,destination,table);
+    // Resolve the four destination-dependent colors first. Interpolating
+    // mask indices across a ramp boundary can turn smoke into a shadow.
+    pos=clamp(pos-.5f,float2(0.f),float2(extent-1u));
+    uint2 lo=uint2(pos),hi=min(lo+1u,extent-1u);
+    float2 f=fract(pos);
+    float4 a=s1Shade(mask.read(lo).r,index,destination,table);
+    float4 b=s1Shade(mask.read(uint2(hi.x,lo.y)).r,index,destination,table);
+    float4 c=s1Shade(mask.read(uint2(lo.x,hi.y)).r,index,destination,table);
+    float4 d=s1Shade(mask.read(hi).r,index,destination,table);
+    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
 struct FramebufferOut { float4 position [[position]]; float2 uv; };
 struct FramebufferUniforms { float4 destination;float4 source; };
@@ -233,6 +246,7 @@ struct RallyPane {
     float3 normal;
     float3 view;
     float3 relative;
+    float3 tint;
 };
 vertex RallyPane rallyGlassVertex(VertexIn v [[stage_in]], constant Uniforms &u [[buffer(1)]]) {
     float4 world=u.localToWorld*float4(v.position,1);
@@ -242,6 +256,13 @@ vertex RallyPane rallyGlassVertex(VertexIn v [[stage_in]], constant Uniforms &u 
     out.uv=v.uv;
     out.normal=(u.reflectionWorldToView*u.localToWorld*float4(v.normal,0)).xyz;
     out.view=(u.reflectionWorldToView*world).xyz;
+    out.tint=v.color.rgb;
+    if(u.options.w>.5f){
+        out.uv=originalS1ReflectionUV(out.view,out.normal,u.reflectionScroll.xy);
+        float pull=u.reflectionScroll.z;
+        if(pull!=0.f && out.position.w>128.f)
+            out.position.z-=min(out.position.z,pull*128.f/max(out.position.w-pull,128.f));
+    }
     return out;
 }
 fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms &u [[buffer(1)]],
@@ -251,6 +272,19 @@ fragment float4 rallyGlassFragment(RallyPane in [[stage_in]], constant Uniforms 
     float3 v=in.view*rsqrt(max(dot(in.view,in.view),1e-10f));
     float3 n=in.normal*rsqrt(max(dot(in.normal,in.normal),1e-10f));
     float3 ray=2.f*dot(n,v)*n-v;
+    if(u.options.w>.5f){
+        // A0 uses the original quantized UVs and the unmodified active
+        // environment. Offscreen rays and invalid normals keep that color.
+        float3 base=paint.sample(wrap,in.uv).rgb;
+        if(dot(n,n)>.5f && region.z>0.f){
+            float3 worldRay=(float4(-ray,0.f)*u.reflectionWorldToView).xyz;
+            float4 hit=sceneryHit(scene,region,u.relativeWorldToClip*float4(in.relative,1),
+                                  u.relativeWorldToClip*float4(worldRay,0));
+            float grazing=saturate(1.f-abs(dot(v,n)));
+            base=mix(base,hit.rgb,hit.a*(.24f+.22f*grazing*grazing));
+        }
+        return float4(conditionsWorldRGB(base*in.tint,1.f/max(in.position.w,1.e-8f),u.conditions),1.f);
+    }
     // Use pane coordinates to keep the footprint two-dimensional at grazing
     // angles. The reflected ray and original scroll move the sky as we turn.
     float2 stretch=float2(paint.get_width(),paint.get_height());
@@ -387,7 +421,12 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
     // Return to the authored border on tiled surfaces. Neighboring assets
     // can have different crops, rotations and lighting.
     float2 border=min(1.f-uv,uv)*size;
-    float weight=smoothstep(.5f,10.f,min(border.x,border.y));
+    // Fade in source texels so adjoining 2x, 4x and 8x tiles get the
+    // same transition. Protect the outer texel through the first mip.
+    float2 sourceBorder=min(1.f-uv,uv)*float2(base.get_width(),base.get_height());
+    float weight=role==1 || role==21 || role==22 || role==18 ?
+        smoothstep(.5f,2.5f,min(sourceBorder.x,sourceBorder.y)):
+        smoothstep(.5f,10.f,min(border.x,border.y));
     float3 hd=sharp;
     if(role==26 || role==27){
         // Reconstruct decals, panel lines and lamp variants from this
@@ -433,13 +472,23 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
                        chartInfo.x==5 ? 1.f-arid : chartInfo.x==6 ? 0.f : green;
         float detail=luminanceChina(mix(grit,leaves,foliage));
         float3 enhanced=color+edge+mask*clamp(detail,-.16f,.16f)*(.25f+brightness*.52f);
+        // Keep lettering within the local color range. Increase contrast
+        // across strokes without ringing along a diagonal or on flat paint.
+        float3 lightest=max(max(left.rgb,right.rgb),max(top.rgb,bottom.rgb));
+        float3 darkest=min(min(left.rgb,right.rgb),min(top.rgb,bottom.rgb));
+        float3 ink=clamp(color+.78f*(color-mean.rgb),min(color,darkest),max(color,lightest));
+        float stroke=smoothstep(.22f,.63f,contrast)*smoothstep(.8f,1.f,mean.a);
+        enhanced=mix(enhanced,ink,stroke);
         float opacity=original.a;
         if(role==22){
-            // Use alpha for coverage only. Carry nearby colors into keyed
-            // pixels before mip generation to avoid dark fringes at distance.
-            float3 fringe=max(max(left.rgb,right.rgb),max(top.rgb,bottom.rgb));
-            enhanced=mix(fringe,enhanced,smoothstep(.20f,.92f,opacity));
-            opacity=smoothstep(.18f,.82f,mix(opacity,mean.a,.14f));
+            // A keyed leaf or fence can have unrelated colors on opposite
+            // sides. Extend only visible pigments into the mip footprint.
+            float3 visible=left.rgb*left.a+right.rgb*right.a+top.rgb*top.a+bottom.rgb*bottom.a;
+            float3 fringe=visible/max(4.f*mean.a,.0001f);
+            float edgeCoverage=smoothstep(.08f,.35f,mean.a);
+            enhanced=mix(fringe,enhanced,smoothstep(.15f,.94f,opacity));
+            float outline=mix(opacity,mean.a,.12f*edgeCoverage);
+            opacity=smoothstep(.14f,.82f,outline);
         }
         output.write(float4(mix(color,enhanced,weight),opacity),gid);
         return;
@@ -479,14 +528,17 @@ kernel void rallyMaterial(texture2d<float> base [[texture(0)]],
         // neighboring coverage in source space without darkening its rim.
         float2 t=.62f/float2(base.get_width(),base.get_height());
         float coverage=0.f;
-        float3 pigment=original.rgb;
+        float3 pigment=0.f;
         for(int i=-1;i<=1;++i)for(int j=-1;j<=1;++j){
             float4 tap=base.sample(atlas,uv+t*float2(i,j),level(0.f));
             coverage+=tap.a;
-            if(tap.a>0.f)pigment=max(pigment,tap.rgb);
+            pigment+=tap.rgb*tap.a;
         }
         float3 grain=chinaTile(ground,float2(0,0),uv);
         float variation=luminanceChina(grain-chinaTile(ground,float2(0,0),uv,3.f));
+        // Component-wise maxima turned a single bright texel into a white
+        // halo. Weight straight-alpha pigment by its visible contribution.
+        pigment=mix(original.rgb,pigment/max(coverage,.0001f),.55f);
         float a=mix(original.a,coverage/9.f,.38f);
         output.write(float4(pigment,saturate(a*(1.f+variation*.68f))),gid);
         return;

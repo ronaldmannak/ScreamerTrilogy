@@ -102,7 +102,8 @@ static void checkAssetVariants(){
     self.sampler=[self.device newSamplerStateWithDescriptor:sampling];return self;
 }
 - (Pixel)render:(NSString *)fragment conditions:(ConditionsUniforms)conditions distance:(float)distance color:(Pixel)color cutoff:(float)cutoff sourceAlpha:(BOOL)sourceAlpha {
-    BOOL world=[fragment isEqual:@"worldFragment"];
+    BOOL indexed=[fragment isEqual:@"s1PaletteFragment"];
+    BOOL world=indexed || [fragment isEqual:@"worldFragment"];
     MTLRenderPipelineDescriptor *descriptor=[MTLRenderPipelineDescriptor new];
     descriptor.vertexFunction=[self.library newFunctionWithName:world?@"worldVertex":@"framebufferVertex"];
     descriptor.fragmentFunction=[self.library newFunctionWithName:fragment];descriptor.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
@@ -135,10 +136,28 @@ static void checkAssetVariants(){
     id<MTLCommandBuffer> command=[self.queue commandBuffer];id<MTLRenderCommandEncoder> encoder=[command renderCommandEncoderWithDescriptor:pass];
     [encoder setRenderPipelineState:pipeline];[encoder setCullMode:MTLCullModeNone];
     [encoder setFragmentTexture:texture atIndex:0];[encoder setFragmentSamplerState:self.sampler atIndex:0];
+    if(indexed){
+        auto md=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint width:2 height:1 mipmapped:NO];
+        md.storageMode=MTLStorageModeShared;
+        auto mask=[self.device newTextureWithDescriptor:md];
+        uint8_t rows[2]={color.r,color.g};
+        [mask replaceRegion:MTLRegionMake2D(0,0,2,1) mipmapLevel:0 withBytes:rows bytesPerRow:2];
+        auto buffer=[self.device newBufferWithLength:sizeof(S1Palette::Table) options:MTLResourceStorageModeShared];
+        auto &table=*static_cast<S1Palette::Table *>(buffer.contents);
+        memset(&table,0,sizeof(table));
+        for(auto row:{31,33}){
+            table.rgba[row*256][row==31?0:2]=200;
+            table.rgba[row*256][3]=255;
+        }
+        [encoder setFragmentTexture:mask atIndex:0];
+        [encoder setFragmentBuffer:buffer offset:0 atIndex:2];
+        uniforms.options.x=sourceAlpha?2.f:1.f;
+    }
     [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
     if(world){
-        const Vertex vertices[6]={{-1,-1,-distance,0,0,1,1,1,1},{1,-1,-distance,0,0,1,1,1,1},{-1,1,-distance,0,0,1,1,1,1},
+        Vertex vertices[6]={{-1,-1,-distance,0,0,1,1,1,1},{1,-1,-distance,0,0,1,1,1,1},{-1,1,-distance,0,0,1,1,1,1},
                                   {-1,1,-distance,0,0,1,1,1,1},{1,-1,-distance,0,0,1,1,1,1},{1,1,-distance,0,0,1,1,1,1}};
+        if(indexed)for(auto &v:vertices)v.u=.5f;
         const float normals[18]={};[encoder setVertexBytes:vertices length:sizeof(vertices) atIndex:0];[encoder setVertexBytes:normals length:sizeof(normals) atIndex:2];
         [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
     }else{
@@ -158,6 +177,13 @@ int main(int argc,const char **argv){@autoreleasepool{try{
     ConditionsProbe *probe=[[ConditionsProbe alloc]initWithShader:[NSString stringWithUTF8String:argv[1]]];
     auto day=Conditions::makeUniforms((simd::float2){0,0}),night=Conditions::makeUniforms((simd::float2){1,0}),fog=Conditions::makeUniforms((simd::float2){0,1});
     Pixel source{64,96,160,255};NSMutableArray *checks=[NSMutableArray array];
+    auto mask=[&](uint8_t left,uint8_t right,BOOL hd){
+        Pixel rows{left,right,0,255};
+        return [probe render:@"s1PaletteFragment" conditions:day distance:200 color:rows cutoff:0 sourceAlpha:hd];
+    };
+    requireTest(same(mask(31,33,NO),Pixel{0,0,200,255}),"Unfiltered mask lost its original index");
+    requireTest(same(mask(31,33,YES),Pixel{100,0,100,255}),"HD mask mixed unrelated palette indices");
+    for(int row:{0,32,48})requireTest(same(mask(row,row,YES),Pixel{13,17,23,255}),"Neutral mask changed the destination");
     auto world=[&](ConditionsUniforms conditions,float distance,Pixel pixel=Pixel{64,96,160,255},float cutoff=0.f,BOOL alpha=NO){return [probe render:@"worldFragment" conditions:conditions distance:distance color:pixel cutoff:cutoff sourceAlpha:alpha];};
     Pixel original=world(day,200),nightWorld=world(night,200),nearFog=world(fog,20),middleFog=world(fog,5000),farFog=world(fog,25000);
     requireTest(same(original,source)&&same(world(day,1000),source),"Day changed the original sampled world color");
