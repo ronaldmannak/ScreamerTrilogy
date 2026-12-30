@@ -8,7 +8,7 @@ The renderer reconstructs the current bank at load time. It uses the original id
 
 Artist-authored sky placement, livery colors, moving reflections and light states come from the local game. Fine cloud variation, panel detail, metallic grain and tire grooves are procedural. The terrain shader projects detail onto large, mostly horizontal batches. Terrain identification is approximate. The first game's palette-indexed destination masks stay in the original shading path. Rally's private vehicle artwork and dedicated instrument dial are specific to Rally.
 
-Screamer 2 split-screen requires an atomic race sample, distinct camera owners and followed vehicles, two 200-row viewports, matched display and overlay timestamps, and original coverage in both halves. Each player has independent visibility. Unknown layouts use the combined original frame. Synthetic camera and viewport tests do not verify an entire two-player race.
+Screamer 2 Combat Mode requires an atomic race sample, distinct camera owners and followed vehicles, matched display and overlay timestamps, and original coverage in both halves. The live owner heights remain 400. The projection globals report a 640 × 198 grid and a vertical center of 128. Metal leaves the original four logical rows between the views and applies the 400-to-480 pixel aspect correction to both cameras. Each player has independent visibility. Unknown layouts use the combined original frame.
 
 See [private HD comparisons](Tests/README.md#private-hd-comparison) for the local verification tool.
 

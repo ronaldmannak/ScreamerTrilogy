@@ -198,11 +198,17 @@ class PoseFeed:
         return result
 
     def pair_views(self,value,data):
-        """Accept only two distinct, full-height half-screen cameras in one batch."""
+        """Validate the two Combat Mode cameras from a single completed frame."""
         other=self.second_owner
         if not other or not self.mirror or not self.api.native_batch:
             return False
-        if any(struct.unpack("<I",data[owner+HEIGHT])[0]!=200 for owner in (self.owner,other)):
+        # Combat Mode retains 400-row owners. The live output grid is
+        # 198 rows per player with a four-row gap in 400-line coordinates.
+        if any(struct.unpack("<I",data[owner+HEIGHT])[0]!=400 for owner in (self.owner,other)):
+            return False
+        grid=tuple(struct.unpack("<I",data[self.address[k]])[0]
+                   for k in ("view_width","view_height","center_y"))
+        if grid!=(640,198,128):
             return False
         raw=data[other+CAMERA_STRUCTURE_OFFSET]
         angles=struct.unpack_from("<3i",raw)
@@ -217,8 +223,8 @@ class PoseFeed:
         second=camera_from_pose(struct.unpack_from("<3i",raw,12),angles)
         second.update(camera_mode=mode,hidden_instance_ids=hidden if mode in (2,5,6) else [])
         for camera,view in ((value["camera"],"player_one"),(second,"player_two")):
-            camera["projection"].update(height=240,cy=int(200*.65)*1.2)
-            camera.update(source_view=view,projection_source="S2 stacked 200-row grid")
+            camera["projection"].update(height=grid[1]*1.2,cy=grid[2]*1.2)
+            camera.update(source_view=view,projection_source="S2 Combat Mode 198-row grid")
         value["second_camera"]=original_draw_distance.attach_camera(second,value["original_draw_distance"])
         value["mirror_enabled"]=False
         return True

@@ -611,6 +611,12 @@ int main() {
     assert(splitFrame.hasCamera && splitFrame.split && splitFrame.pose.rear.valid);
     assert(splitFrame.pose.rear.eye.x==4 && splitFrame.rearHidden.count("scene:2"));
     stacked[@"profile"]=@"screamer2-3dfx-v1";
+    assert(!players().hasCamera);
+    NSMutableDictionary *combat=[grid mutableCopy];
+    combat[@"height"]=@237.6;combat[@"cy"]=@153.6;
+    one[@"projection"]=combat;
+    assert(!players().hasCamera);
+    two[@"projection"]=combat;
     assert(players().split && players().pose.rear.valid);
     stacked[@"is_split_screen"]=@NO;
     assert(!players().hasCamera);
@@ -638,7 +644,8 @@ int main() {
     [wheelActors removeLastObject];
     assert((independentAxles(@{@"instances":wheelParts,@"dynamic_instances":wheelActors}).contacts.size()==1));
     two[@"projection"]=rearCamera[@"projection"];assert(!players().hasCamera);
-    two[@"projection"]=grid;
+    two[@"projection"]=combat;
+    assert(players().split);
     [stacked removeObjectForKey:@"hud"];assert(!players().hasCamera);
     [stacked removeObjectForKey:@"second_camera"];assert(!players().hasCamera);
     HudRect dash{0,0,640,480,"center"};

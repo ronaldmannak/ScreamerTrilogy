@@ -118,18 +118,24 @@ class Guards(unittest.TestCase):
   for addr,size in feed.ranges():values.setdefault(addr,bytes(size))
   values[feed.address['flags']]=struct.pack('<I',0x41)
   values[feed.second_slot]=struct.pack('<I',other)
-  values[feed.owner+0x1c]=values[other+0x1c]=struct.pack('<I',200)
+  values[feed.owner+0x1c]=values[other+0x1c]=struct.pack('<I',400)
+  for key,n in (('view_width',640),('view_height',198),('center_y',128)):
+   values[feed.address[key]]=struct.pack('<I',n)
   values[feed.owner+0xadc]=struct.pack('<I',1)
   raw=bytearray(values[other+0xa64])
   struct.pack_into('<I4xI',raw,0xadc-0xa64,2,6)
   values[other+0xa64]=raw
   result=feed.read()
-  self.assertEqual(result['camera']['projection']['height'],240)
-  self.assertEqual(result['second_camera']['projection']['cy'],156)
+  self.assertAlmostEqual(result['camera']['projection']['height'],237.6)
+  self.assertAlmostEqual(result['second_camera']['projection']['cy'],153.6)
+  for key,n in (('view_width',320),('view_height',200),('view_height',400),('center_y',130)):
+   with patch.dict(values,{feed.address[key]:struct.pack('<I',n)}):
+    self.assertIsNone(feed.read()['camera'])
   self.assertEqual(result['second_camera']['hidden_instance_ids'],['scene:1'])
+  for height in (0,70,200,401):
+   values[other+0x1c]=struct.pack('<I',height)
+   self.assertIsNone(feed.read()['camera'])
   values[other+0x1c]=struct.pack('<I',400)
-  self.assertIsNone(feed.read()['camera'])
-  values[other+0x1c]=struct.pack('<I',200)
   values[feed.owner+0xadc]=struct.pack('<I',2)
   self.assertIsNone(feed.read()['camera'])
   values[feed.second_slot]=struct.pack('<I',feed.owner)

@@ -90,7 +90,7 @@ In Screamer 2 and Rally, Night uses the original black Glide haze table for the 
 
 Metal remains experimental. Very fast wheel motion can alias between samples. Older recordings or unreadable car archives can fall back to fixed part poses. Transparency, palette shading, split-screen and race transitions still need broader comparison with the originals. Full-track drawing can reveal gaps in the original scenery. Unsupported composition falls back to the original framebuffer.
 
-Source-only tests cover import validation, failure cleanup and publication guards. Local data-import, packaging, launch-option and offscreen checks do not establish complete player-race coverage or compatibility across Macs. Historical renderer measurements and their scope are documented in [renderer validation](NativeRenderer/README.md#verified-milestone-and-limitations) and [per-game coverage](NativeRenderer/Games/README.md).
+Source-only tests cover import validation, failure cleanup and publication guards. Local data-import, packaging, launch-option and offscreen checks do not establish complete player-race coverage or compatibility across Macs. See [HD driving checks](NativeRenderer/Validation/road-hd-live.md) for player races and split-screen coverage. Historical renderer measurements and their scope are documented in [renderer validation](NativeRenderer/README.md#verified-milestone-and-limitations) and [per-game coverage](NativeRenderer/Games/README.md).
 
 ## Tests without original game data
 

@@ -183,7 +183,7 @@ def check_split(binary, directory, state):
     import copy
     probe = copy.deepcopy(state)
     first = probe['camera']
-    first['projection'].update(height=240, cy=156)
+    first['projection'].update(height=237.6, cy=153.6)
     first['source_view'] = 'player_one'
     second = copy.deepcopy(first)
     second.update(source_view='player_two', camera_mode=3, hidden_instance_ids=[])

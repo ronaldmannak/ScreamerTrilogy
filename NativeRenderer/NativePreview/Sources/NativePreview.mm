@@ -916,9 +916,10 @@ static LiveFrame liveFrameFromJSON(NSDictionary *j,NSString *base) {
         if((frame.rally || frame.screamer2) && (splitFlag || [j[@"is_split_screen"] isEqual:@YES])){
             frame.hasCamera=false;
             NSDictionary *second=j[@"second_camera"];
-            auto grid=[](const Projection &p){
-                return p.width==640 && p.height==240 && p.fx==256 && fabsf(p.fy-307.2f)<.001f &&
-                       p.cx==319 && p.cy==156 && p.nearZ==128;
+            auto grid=[&](const Projection &p){
+                float height=frame.screamer2?237.6f:240.f,center=frame.screamer2?153.6f:156.f;
+                return p.width==640 && fabsf(p.height-height)<.001f && p.fx==256 && fabsf(p.fy-307.2f)<.001f &&
+                       p.cx==319 && fabsf(p.cy-center)<.001f && p.nearZ==128;
             };
             bool upper=false,lower=false;
             for(const auto &layer:frame.hudLayers){
@@ -2004,6 +2005,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         float4 sceneRegion={0,0,0,0};
         MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture=worldTarget;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
+        if(s.splitActive && latest.screamer2)pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
         pass.depthAttachment.texture=s.depthTexture;pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=capture?MTLStoreActionStore:MTLStoreActionDontCare;pass.depthAttachment.clearDepth=1;
         if(rear){
             [e endEncoding];
@@ -2043,7 +2045,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                     uv=(float4){(float)((512+s0-extension)/1536),(float)(fabs(h)*.5/256),(float)((320+2*extension)/1536),(float)(rows*.5/256)};
                 }else{
                     double s0=fmod(2047-heading,1024);if(s0<0)s0+=1024;s0*=.25;
-                    double rows=mirror?70:s.splitActive?200:400;
+                    double rows=mirror?70:s.splitActive?(latest.screamer2?198:200):400;
                     double center=mirror?latest.pose.rear.projection.cy:s.projection.cy/1.2;
                     double h=128*sinePitch+center-470,rawBottom=511-fabs(h),bottom=std::min(rawBottom,rows-1);
                     double te=std::max(0.0,(rawBottom-(rows-1))*.5);
@@ -2179,8 +2181,12 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     };
     double divider=s.splitActive?(double)(target.height/2):0;
     if(s.splitActive){
-        renderView(false,{0,0,(double)target.width,divider,0,1});
-        renderView(true,{0,divider,(double)target.width,(double)target.height-divider,0,1});
+        // Combat Mode leaves four of the 400 logical rows black. Keep
+        // the overlay on the full output grid so the dials stay aligned.
+        double upper=latest.screamer2?std::floor(target.height*198./400.):divider;
+        double lower=latest.screamer2?std::floor(target.height*202./400.):divider;
+        renderView(false,{0,0,(double)target.width,upper,0,1});
+        renderView(true,{0,lower,(double)target.width,(double)target.height-lower,0,1});
         [e setViewport:(MTLViewport){0,0,(double)target.width,(double)target.height,0,1}];
         [e setScissorRect:(MTLScissorRect){0,0,target.width,target.height}];
     }else renderView(false,{0,0,(double)target.width,(double)target.height,0,1});
