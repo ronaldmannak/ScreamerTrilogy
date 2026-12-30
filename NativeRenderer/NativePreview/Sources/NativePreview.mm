@@ -60,6 +60,7 @@ struct Batch { uint32_t first,count; NSInteger texture; float alphaTest; bool bl
     float layerBias=0;
     NSInteger glassEnvironment=-1;
     bool combinedGlass=false;
+    bool roadReflection=false;
     bool groundDetail=false;
     ChinaRole rallyEffect=ChinaRole::None;
     bool grandstand=false;
@@ -1000,6 +1001,7 @@ struct State {
     id<MTLTexture> hdTarget,interior,reflectionMap;
     id<MTLComputePipelineState> captureScenery;
     bool reflectedScene=false;
+    uint64_t roadReflectionDraws=0;
     unsigned contactWheels=0;
     NSInteger dialLayer=-1;
     id<MTLSamplerState> roadSampler;
@@ -1358,6 +1360,18 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     if(road && (hdCarsRequested || hdTracksRequested)){
         s.scenery=prepareRoadMaterials(j,cj,s.batches,s.textures,s.queue,library,loader,s.hdCarTextures);
         if(s.independentParts && [cj[@"instances"] isKindOfClass:NSArray.class])s.axles=independentAxles(cj);
+        // Preserve the road games' A0 mesh and tint pass. Only add a live
+        // scenery sample to the primary environment of an upgraded vehicle.
+        if(s.hdCarTextures && hdTracksRequested){
+            NSSet *vehicles=roadVehicles(cj,s.independentParts);
+            NSArray *actors=cj[@"dynamic_instances"];
+            for(auto &batch:s.batches){
+                if(!batch.s1Reflection || batch.instance<0 || (NSUInteger)batch.instance>=actors.count ||
+                   ![vehicles containsObject:actors[batch.instance][@"id"]])continue;
+                batch.roadReflection=true;
+                ++s.hdPanes;
+            }
+        }
         if(s.hdCarTextures)for(auto &batch:s.batches){
             if(batch.instance<0 || batch.texture>=0 || batch.blend || batch.alphaTest ||
                (NSUInteger)batch.instance>=[cj[@"dynamic_instances"] count])continue;
@@ -1839,7 +1853,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     }else if(!plan.antialias && !s.holdingCamera){
         s.hdTarget=nil;
     }
-    s.reflectedScene=false;s.contactWheels=0;
+    s.reflectedScene=false;s.roadReflectionDraws=0;s.contactWheels=0;
     // The color+linear depth snapshot has one quarter as many pixels as the
     // world target. Use only this frame, never the previous HUD or menu.
     if(s.hdAAActive && s.hdPanes && s.captureScenery && s.liveNative){
@@ -2000,8 +2014,13 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         }
         contacts.info.x=(float)groupCount;
         if(!rear)s.contactWheels=4*groupCount;
+        // Each split-screen player has a different set of hidden vehicles.
         bool capture=!mirror && s.reflectionMap && s.liveNative && s.hdAAActive && s.hdPanes &&
-                     s.visibleCars && !s.fogActive && !s.originalFog;
+                     !s.fogActive && !s.originalFog &&
+                     std::any_of(s.batches.begin(),s.batches.end(),[&](const Batch &b){
+                         return (b.roadReflection || b.glassEnvironment>=0) && b.instance>=0 &&
+                                carVisible[b.instance];
+                     });
         float4 sceneRegion={0,0,0,0};
         MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture=worldTarget;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.colorAttachments[0].clearColor=MTLClearColorMake(0.26,0.42,0.58,1);
@@ -2105,6 +2124,15 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 [e setFragmentTexture:s.gravel atIndex:1];
                 [e setFragmentTexture:s.verge atIndex:2];
                 [e setFragmentSamplerState:s.terrainSampler atIndex:1];
+            }else if(b.roadReflection && sceneRegion.z>0 && (b.reflectionTextures.empty() ||
+                         texture==b.reflectionTextures.front())){
+                ++s.roadReflectionDraws;
+                [e setRenderPipelineState:s.glassPipeline];
+                [e setFragmentTexture:s.whiteTexture atIndex:1];
+                [e setFragmentTexture:s.whiteTexture atIndex:2];
+                [e setFragmentTexture:s.reflectionMap atIndex:3];
+                [e setFragmentBytes:&sceneRegion length:sizeof(sceneRegion) atIndex:2];
+                [e setFragmentSamplerState:s.skySampler atIndex:1];
             }else if(b.glassEnvironment>=0){
                 const auto &env=s.batches.at(b.glassEnvironment);
                 NSInteger index=reflectionTexture(env,carPhases.at(b.instance));
@@ -2120,6 +2148,9 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
                 [e setFragmentSamplerState:s.skySampler atIndex:1];
                 if(!rear)s.reflectionDraws++;
             }else if(palette!=s.paletteTables.end()){
+                // Resolve each palette sample before filtering. Row numbers
+                // belong to unrelated ramps and must never interpolate.
+                if(s.hdAAActive)uniforms.options.x=2.f;
                 [e setRenderPipelineState:s.palettePipeline];
                 [e setFragmentBuffer:palette->second offset:0 atIndex:2];
             }else{
@@ -2129,7 +2160,10 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
             [e setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [e setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             id<MTLSamplerState> sampler=b.s1Reflection?s.skySampler:s.sampler;
-            if(b.groundDetail && s.roadSampler)sampler=s.roadSampler;
+            // Preserve oblique lettering and fences. Keep the repeating
+            // environment sampler and the dedicated grandstand path.
+            if(s.roadSampler && (b.groundDetail || (s.scenery.materials && b.instance<0 &&
+               textured && !b.blend && !b.s1Reflection)))sampler=s.roadSampler;
             if(b.grandstand)sampler=s.grandstandSampler;
             [e setFragmentSamplerState:sampler atIndex:0];
             [e setFragmentTexture:textured ? s.textures[(NSUInteger)texture] : s.whiteTexture atIndex:0];
@@ -2418,6 +2452,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
     result[@"hd_tread_batches"]=@(s.hdTreads);
     result[@"hd_contact_wheels"]=@(s.contactWheels);
     result[@"hd_scene_reflections"]=@(s.reflectedScene);
+    result[@"hd_road_reflection_draws"]=@(s.roadReflectionDraws);
     result[@"hd_window_batches"]=@(s.hdPanes);
     result[@"conditions_night_weight"]=@(s.conditionsWeights.x);result[@"conditions_fog_weight"]=@(s.conditionsWeights.y);
     result[@"conditions_applied"]=@(s.conditionsApplied);result[@"conditions_physics"]=@"visual only; original clocks and handling unchanged";
@@ -2430,7 +2465,7 @@ static id<MTLTexture> loadSky(const State &s,NSString *path) {
         result[@"car_pose_source"]=s.livePath?@"completed live actor ticks":@"captured actor ticks independent of camera resampling";
         result[@"car_limitations"]=@"Original car part poses and reflection state. Transparency sorted per batch.";
     }
-    if(s.independentParts){result[@"dynamic_part_instances"]=@(s.cars.size());result[@"cars"]=NSNull.null;result[@"car_limitations"]=@"live independent actor-part transforms; authored A0 reflections and E0 glow/shadow masks; original palette effects use true-color alpha; texture frames use the original actor selector and clock";}
+    if(s.independentParts){result[@"dynamic_part_instances"]=@(s.cars.size());result[@"cars"]=NSNull.null;result[@"car_limitations"]=@"live independent actor-part transforms; authored A0 reflections and E0 glow/shadow masks; E0 masks use the original SMG table when available; texture frames use the original actor selector and clock";}
     result[@"window_content_width"]=@(s.windowContentWidth);result[@"window_content_height"]=@(s.windowContentHeight);
     result[@"view_frame_width"]=@(s.viewFrameSize.width);result[@"view_frame_height"]=@(s.viewFrameSize.height);
     result[@"view_bounds_width"]=@(s.viewBoundsSize.width);result[@"view_bounds_height"]=@(s.viewBoundsSize.height);

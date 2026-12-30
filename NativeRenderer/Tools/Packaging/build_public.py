@@ -304,8 +304,8 @@ def main():
     parser.add_argument('--engine-resources', type=Path, required=True, help='Official DOSBox resources; only listed runtime directories are copied')
     parser.add_argument('--python-prefix', type=Path, default=Path('/opt/homebrew/opt/python@3.14'))
     parser.add_argument('--game', choices=GAMES, action='append', help='Default: all three games')
-    parser.add_argument('--version', default='0.4.0')
-    parser.add_argument('--build-number', type=int, default=13)
+    parser.add_argument('--version', default='0.5.0')
+    parser.add_argument('--build-number', type=int, default=19)
     parser.add_argument('--developer-id', nargs='?', const='auto', metavar='FINGERPRINT',
                         help='Sign all code for distribution using a Developer ID Application identity in Keychain')
     args = parser.parse_args()

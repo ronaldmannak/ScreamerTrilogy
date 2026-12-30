@@ -20,7 +20,45 @@ SCHEMA = 'screamer-original-conditions/v1'
 MAX_VERTICES = 3000000
 
 
-def car_choices(capture, instances, game):
+def split_car_choices(capture, instances, number, models, game_root):
+    """Combat Mode can assign the same AUTO number to two different teams."""
+    require(game_root is not None and len(instances) == 2 and len(models) == 2 and
+            capture.rd32(capture.link(0x151748, 4)) & 0xc0 == 0x40 and
+            1 <= number <= 8 and all(0 <= model <= 9 for model in models),
+            'Ambiguous S2 car selection')
+    # Identify each root using the bank currently loaded by the guest, even
+    # when the requested visual bank is different. Never rely on player order.
+    condition = capture.rd32(capture.link(0x151688, 4))
+    require(condition in (0, 1, 2), 'Unknown S2 car condition')
+    table = capture.pointer(capture.link(0x154760, 4))
+    require(table and len({item['id'] for item in instances}) == 2, 'Invalid S2 car roots')
+    choices = {}
+    for team in set(models):
+        archive = Path(game_root) / f'GFX/CARS{team + 1}{condition & 1}2.DAT'
+        mesh, _ = archive_entry(archive, f'AUTO{number}.3DX')
+        require(0xc6 <= len(mesh) <= 1024 * 1024, 'Invalid S2 car mesh size')
+        choices[team] = mesh
+    result = {}
+    for item in instances:
+        index = item['model']
+        require(item['name'] == f'auto{number}' and type(index) is int and 0 <= index < 4096,
+                'Invalid S2 Combat Mode model')
+        address = capture.pointer(table + 4 * index)
+        require(address, 'Missing S2 Combat Mode mesh')
+        matches = []
+        for team, mesh in choices.items():
+            loaded = capture.bytes(address, len(mesh))
+            # The loader relocates just the material pointer at +0xb4.
+            if loaded[:0xb4] == mesh[:0xb4] and loaded[0xb8:] == mesh[0xb8:]:
+                matches.append(team)
+        require(len(matches) == 1, 'Ambiguous S2 Combat Mode mesh')
+        result[item['id']] = (matches[0], number)
+    require(Counter(team for team, _ in result.values()) == Counter(models),
+            'S2 Combat Mode roster mismatch')
+    return result
+
+
+def car_choices(capture, instances, game, game_root=None):
     """Join original loader configuration to captured scene roots, not mesh IDs."""
     result = {}
     if game == 'rally':
@@ -46,8 +84,10 @@ def car_choices(capture, instances, game):
         for index in range(count):
             record = 0x151690 + index * 0x2c
             number = capture.rd32(capture.link(record + 4, 4)) + 1
-            require(number not in archives, 'Ambiguous S2 car selection')
-            archives[number] = capture.rd32(capture.link(record, 4))
+            team = capture.rd32(capture.link(record, 4))
+            if number in archives:
+                return split_car_choices(capture, instances, number, [archives[number], team], game_root)
+            archives[number] = team
         for instance in instances:
             name = instance['name']
             require(name.startswith('auto') and name[4:].isdigit(), 'Unknown original S2 car scene name')
@@ -107,7 +147,7 @@ def export_night_cars(game_root, base_cars_path, output, *, game='rally', track_
     require(base['provenance']['ram_sha256'] == capture.sha256, 'Night car capture provenance differs')
     dynamic = base.get('dynamic_instances', [])
     require(1 <= len(dynamic) <= 8, 'Original Night car cohort exceeds bound')
-    choices = car_records if car_records is not None else car_choices(capture, dynamic, game)
+    choices = car_records if car_records is not None else car_choices(capture, dynamic, game, game_root)
     require(set(choices) == {value['id'] for value in dynamic}, 'Night car choices do not match captured roots')
     originals = {value['id']: value for value in base['instances']}
     require(len(originals) == len(dynamic), 'Captured car instances are ambiguous')

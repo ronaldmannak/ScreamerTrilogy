@@ -127,3 +127,24 @@ contains `results.json`, rendered PNGs and raw frames.
 Keep these files private and outside Git. Hosted CI runs synthetic tests and
 compiles the harness without the private captures. Replay does not launch a game
 or measure live frame rates.
+
+Add `--check-4k` to `check_road_hd.py` to exercise the HD path for 120
+offscreen frames at 3840 × 2160 using one captured pose. The report records
+GPU work. Verifying displayed FPS requires an unlocked display, a foreground
+window and actual drawable presentations during a race.
+
+### Private course and weather matrix
+
+Run `check_course_matrix.py` once per game under the GPU queue. It accepts the
+same `--build`, `--game`, `--state`, `--output` and optional `--content` arguments
+as `check_road_hd.py`. Use a single-player Day capture with complete assets.
+For Screamer, use Palm Town with its matching Night bank. For Rally, use
+China with both alternate conditions. Its HD artwork matches the texture
+hashes produced by the live Glide extractor.
+
+The test loads 20 course banks, including Palm Town Night, and requests each
+supported alternate night or fog preset. It places a fixed camera over the
+geometry and supplies a transparent overlay. It checks course identity,
+HD materials, anti-aliasing, preset activation, changed output and Metal
+errors. Use separately captured races for HUD, vehicle and simulation checks.
+Keep the entire output private.

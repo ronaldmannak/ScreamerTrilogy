@@ -153,6 +153,38 @@ class CarIdentityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 car_choices(memory, roots, 'screamer2')
 
+    def test_s2_split_duplicate_names_require_a_unique_live_mesh_match(self):
+        meshes = [bytes([n]) * 224 for n in (17, 23)]
+
+        class Capture:
+            flags = 0x40
+            def link(self, address, size): return address
+            def rd32(self, address):
+                return {0x151680: 2, 0x151690: 0, 0x151694: 0, 0x1516bc: 1,
+                        0x1516c0: 0, 0x151748: self.flags, 0x151688: 2}[address]
+            def pointer(self, address):
+                return {0x154760: 256, 264: 1024, 268: 2048}[address]
+            def bytes(self, address, length):
+                mesh = meshes[address // 1024 - 1]
+                return mesh[:0xb4] + b'ptr!' + mesh[0xb8:length]
+
+        roots = [dict(id='scene:7', name='auto1', model=3),
+                 dict(id='scene:9', name='auto1', model=2)]
+        memory = Capture()
+        def resolve():
+            return car_choices(memory, roots, 'screamer2', Path('game'))
+        with patch('rally.archive_entry', side_effect=lambda p, n: (meshes[int(p.name[4]) - 1], {})):
+            self.assertEqual(resolve(), {'scene:7': (1, 1), 'scene:9': (0, 1)})
+            for flags in (1, 0xc0):
+                memory.flags = flags
+                with self.assertRaises(ValueError): resolve()
+            memory.flags = 0x40
+            roots[0]['model'] = 2
+            with self.assertRaises(ValueError): resolve()
+            roots[0]['model'] = 3
+            meshes[1] = meshes[0]
+            with self.assertRaises(ValueError): resolve()
+
     def test_stadium_original_fog_survives_missing_night_and_needs_no_dpt_file(self):
         class Capture:
             def link(self, address, size=4): return address
